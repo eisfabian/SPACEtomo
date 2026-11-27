@@ -117,6 +117,7 @@ def test_main_waits_for_inspection_instead_of_ending_acquisition(dirs, sleeps, m
         _points(map_dir, "G01_PP3_points.json", empty=True)
 
     class Nav:
+        items = [SimpleNamespace(note=f"G01_PP{i}.mrc") for i in (1, 2, 3)]
         def searchByEntry(self, *args, **kwargs): return []
         def getIDfromNote(self, note): return 0
 
@@ -177,6 +178,7 @@ def test_main_writes_targets_file_only_after_successful_setup(dirs, sleeps, monk
     _points(map_dir, "G01_PP1_points.json")
 
     class Nav:
+        items = [SimpleNamespace(note="G01_PP1.mrc")]
         def searchByEntry(self, *args, **kwargs): return [1]
         def getIDfromNote(self, note): return 0
 
@@ -222,3 +224,95 @@ def test_failed_area_does_not_stop_waiting_for_predictions(dirs, sleeps):
 
     assert prep.findUnprocessedPointFiles(map_dir, cur_dir) == []
     assert prep.waitForPointFiles(map_dir, cur_dir, update_function=lambda: next(steps, lambda: None)(), interval=0) == [map_dir / "G01_PP2_points.json"]
+
+
+class _NavWithMaps:
+    """Navigator holding maps by note (as run.py names them: <map_name>.mrc)."""
+
+    def __init__(self, *map_names):
+        from types import SimpleNamespace
+        self.items = [SimpleNamespace(note=name + ".mrc") for name in map_names]
+
+    def searchByEntry(self, *args, **kwargs): return [1]
+
+    def getIDfromNote(self, note, warn=True):
+        ids = [i for i, item in enumerate(self.items) if item.note == note]
+        return ids[0] if ids else None
+
+
+def test_main_skips_point_files_of_maps_not_in_navigator(dirs, sleeps, monkeypatch):
+    """With external processing the map dir is shared by all grids: the post action of grid G02 must not set up
+    targets of grid G01 (not in its navigator), which would be placed on whatever image is in buffer A."""
+
+    from types import SimpleNamespace
+
+    map_dir, cur_dir = dirs
+    _touch(map_dir, "G01_PP1.png", "G01_PP1_seg.png", "G02_PP1.png", "G02_PP1_seg.png")
+    _points(map_dir, "G01_PP1_points.json", "G02_PP1_points.json")     # G01 targets file is in the G01 folder, not in cur_dir
+
+    loaded, set_up = [], []
+    class Area:
+        def __init__(self, point_file, *args): self.point_file = point_file
+        def __len__(self): return 1
+        def checkISLimit(self): pass
+        def prepareForAcquisition(self, *args): set_up.append(self.point_file.name); return True
+        def getTargetsInfo(self, area_name): return [], [], {}
+
+    monkeypatch.setattr(prep.utils, "getCurDir", lambda: cur_dir)
+    monkeypatch.setattr(prep.utils, "loadSettings", lambda file: {"external_map_dir": str(map_dir), "MM_wait_for_inspection": False})
+    monkeypatch.setattr(prep.utils, "writeTargets", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prep.usem, "prepareEnvironment", lambda cur, ext: (map_dir, True))
+    monkeypatch.setattr(prep, "ImagingParams", lambda *args: None)
+    monkeypatch.setattr(prep, "Navigator", lambda **kwargs: _NavWithMaps("G02_PP1"))
+    monkeypatch.setattr(prep, "WGModel", lambda *args: None)
+    monkeypatch.setattr(prep.space_ext, "MMModel", lambda **kwargs: SimpleNamespace(setDimensions=lambda params: None))
+    monkeypatch.setattr(prep.space_ext, "TgtParams", lambda **kwargs: None)
+    monkeypatch.setattr(prep, "Buffer", lambda **kwargs: loaded.append(kwargs.get("nav_id")))
+    monkeypatch.setattr(prep, "PACEArea", Area)
+
+    prep.main()
+
+    assert set_up == ["G02_PP1_points.json"]
+    assert loaded == [0]
+
+
+def test_waitForPointFiles_ignores_maps_of_other_grids(dirs, sleeps):
+    """A map of another grid still pending in the shared map dir must not keep the post action waiting."""
+
+    map_dir, cur_dir = dirs
+    _touch(map_dir, "G01_PP2.png", "G02_PP1.png", "G02_PP1_seg.png")
+    _points(map_dir, "G02_PP1_points.json")
+    _touch(cur_dir, "G02_PP1_tgts.txt")
+
+    assert prep.waitForPointFiles(map_dir, cur_dir, map_names={"G02_PP1"}) == []
+    assert sleeps == []
+
+
+def test_main_does_not_wait_for_maps_of_other_grids(dirs, sleeps, monkeypatch):
+    """Nothing left to acquire on grid G02: an uninspected map of grid G01 in the shared map dir must not keep acquisition waiting."""
+
+    from types import SimpleNamespace
+
+    map_dir, cur_dir = dirs
+    _touch(map_dir, "G01_PP1.png", "G01_PP1_seg.png", "G01_PP2.png", "G02_PP1.png", "G02_PP1_seg.png")
+    _points(map_dir, "G01_PP1_points.json", empty=True)    # Manual selection on G01, never inspected
+    _points(map_dir, "G02_PP1_points.json")
+    _touch(map_dir, "G02_PP1_inspected.txt")
+    _touch(cur_dir, "G02_PP1_tgts.txt")
+
+    class Nav(_NavWithMaps):
+        def searchByEntry(self, *args, **kwargs): return []
+
+    monkeypatch.setattr(prep.utils, "getCurDir", lambda: cur_dir)
+    monkeypatch.setattr(prep.utils, "loadSettings", lambda file: {"external_map_dir": str(map_dir), "MM_wait_for_inspection": True})
+    monkeypatch.setattr(prep.usem, "prepareEnvironment", lambda cur, ext: (map_dir, True))
+    monkeypatch.setattr(prep, "ImagingParams", lambda *args: None)
+    monkeypatch.setattr(prep, "Navigator", lambda **kwargs: Nav("G02_PP1"))
+    monkeypatch.setattr(prep, "WGModel", lambda *args: None)
+    monkeypatch.setattr(prep.space_ext, "MMModel", lambda **kwargs: SimpleNamespace(setDimensions=lambda params: None))
+    monkeypatch.setattr(prep.space_ext, "TgtParams", lambda **kwargs: None)
+    monkeypatch.setattr(prep, "Buffer", lambda **kwargs: pytest.fail("no map to set up"))
+
+    prep.main()
+
+    assert sleeps == []

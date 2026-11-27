@@ -244,6 +244,7 @@ def test_prepTargets_picks_up_new_point_files(monkeypatch, tmp_path):
     (tmp_path / "G01_L01_tgts.txt").touch()     # First map already set up
 
     class Nav:
+        items = [SimpleNamespace(note="G01_L01.mrc"), SimpleNamespace(note="G01_L02.mrc")]
         def searchByEntry(self, *args, **kwargs):
             return []
         def getIDfromNote(self, note):

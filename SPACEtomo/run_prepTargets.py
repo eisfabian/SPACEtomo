@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2023/07/13
 # Revision:     v1.2
-# Last Change:  2026/11/24: external processing without local MM model (#10)
+# Last Change:  2026/11/27: only maps in the current navigator are set up (shared external map dir)
+#               2026/11/24: external processing without local MM model (#10)
 #               2026/11/19: no targets file when target setup failed, failed areas are marked and not retried
 #               2026/11/14: fixed endless wait for predictions and repeated setup of maps with multiple target areas
 #               2026/11/14: wait for inspection instead of ending acquisition, maps without targets count as processed
@@ -74,14 +75,22 @@ def getFailedFile(cur_dir, area_name):
 
     return cur_dir / (area_name + "_setup_failed.txt")
 
-def findUnprocessedPointFiles(map_dir, cur_dir, wait_for_inspection=False):
+def getNavMapNames(nav):
+    """Returns names of the maps in the navigator (item note is <map_name>.mrc)."""
+
+    return {item.note[:-len(".mrc")] for item in nav.items if item.note.endswith(".mrc")}
+
+def findUnprocessedPointFiles(map_dir, cur_dir, wait_for_inspection=False, map_names=None):
     """Returns point files whose target area has no targets file yet and whose setup did not fail before.
 
     Empty point files (map without targets) only count as processed once inspected, as manual selection starts with empty point files.
+    map_names: only consider these maps (an external map dir is shared by all grids and sessions).
     """
 
     unprocessed = []
     for point_file in sorted(map_dir.glob("*_points*.json")):
+        if map_names is not None and point_file.name.split("_points")[0] not in map_names:
+            continue
         area_name = getAreaName(point_file)
         if (cur_dir / (area_name + "_tgts.txt")).exists() or getFailedFile(cur_dir, area_name).exists():
             continue
@@ -89,13 +98,19 @@ def findUnprocessedPointFiles(map_dir, cur_dir, wait_for_inspection=False):
             unprocessed.append(point_file)
     return unprocessed
 
-def waitForPointFiles(map_dir, cur_dir, wait_for_inspection=False, update_function=None, interval=60):
-    """Waits until point files are ready for target setup or no more maps are processed or inspected. Returns the ready point files."""
+def waitForPointFiles(map_dir, cur_dir, wait_for_inspection=False, update_function=None, interval=60, map_names=None):
+    """Waits until point files are ready for target setup or no more maps are processed or inspected. Returns the ready point files.
+
+    map_names: only wait for these maps (an external map dir is shared by all grids and sessions).
+    """
 
     while True:
         # Check pending maps before looking for point files, so a point file written in between is not missed
         mm_list, seg_list, _ = space_ext.monitorFiles(map_dir)
-        unprocessed_point_files = findUnprocessedPointFiles(map_dir, cur_dir, wait_for_inspection)
+        if map_names is not None:
+            mm_list = [map_name for map_name in mm_list if map_name in map_names]
+            seg_list = [map_name for map_name in seg_list if map_name in map_names]
+        unprocessed_point_files = findUnprocessedPointFiles(map_dir, cur_dir, wait_for_inspection, map_names)
         ready_point_files = [point_file for point_file in unprocessed_point_files if isInspected(point_file, wait_for_inspection)]
         if ready_point_files or not (mm_list or seg_list or unprocessed_point_files):
             return ready_point_files
@@ -135,8 +150,14 @@ def main():
     if not EXTERNAL_RUN:
         space_ext.updateQueue(MAP_DIR, WG_model, MM_model, imaging_params, tgt_params)
 
+    # Only set up maps of this grid (an external map dir is shared by all grids, other maps would be set up on the image in buffer A)
+    map_names = getNavMapNames(nav)
+    other_maps = {point_file.name.split("_points")[0] for point_file in MAP_DIR.glob("*_points*.json")} - map_names
+    if other_maps:
+        log(f"DEBUG: Ignoring point files of {len(other_maps)} maps that are not in this navigator (other grids or removed map items).")
+
     # Check for unprocessed point files (targets file is named by target area)
-    unprocessed_point_files = findUnprocessedPointFiles(MAP_DIR, CUR_DIR, settings["MM_wait_for_inspection"])
+    unprocessed_point_files = findUnprocessedPointFiles(MAP_DIR, CUR_DIR, settings["MM_wait_for_inspection"], map_names)
 
     # Check for areas still to be acquired
     num_acq = len(nav.searchByEntry("Acquire", ["1"]))
@@ -144,7 +165,8 @@ def main():
     # If collection would stop, wait for maps still being processed or inspected
     if num_acq == 0 and not any(isInspected(point_file, settings["MM_wait_for_inspection"]) for point_file in unprocessed_point_files):
         unprocessed_point_files = waitForPointFiles(MAP_DIR, CUR_DIR, settings["MM_wait_for_inspection"],
-                                                    update_function=(lambda: space_ext.updateQueue(MAP_DIR, WG_model, MM_model, imaging_params, tgt_params)) if not EXTERNAL_RUN else None)
+                                                    update_function=(lambda: space_ext.updateQueue(MAP_DIR, WG_model, MM_model, imaging_params, tgt_params)) if not EXTERNAL_RUN else None,
+                                                    map_names=map_names)
 
     # Set up targets for unprocessed point_files
     for point_file in unprocessed_point_files:
@@ -161,6 +183,9 @@ def main():
 
         # Load map from nav
         map_id = nav.getIDfromNote(map_name + ".mrc")
+        if map_id is None:      # Buffer(nav_id=None) would use the image in buffer A
+            log(f"WARNING: Map {map_name} was not found in the navigator! Skipping...")
+            continue
         map_img = Buffer(nav_id=map_id)
 
         # Instantiate target area
