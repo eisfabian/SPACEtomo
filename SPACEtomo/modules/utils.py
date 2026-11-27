@@ -3,7 +3,8 @@
 # Purpose:      Functions for utilities needed by other packages and scripts.
 # Author:       Fabian Eisenstein
 # Created:      2024/07/18
-# Last Change:  2026/11/24: added modelNotFoundMessage pointing to the Python environment (#10)
+# Last Change:  2026/11/27: atomic point file writing, tolerant point counting
+#               2026/11/24: added modelNotFoundMessage pointing to the Python environment (#10)
 #               2026/11/08: removed dummy_skip and dummy_replace
 #               2026/06/28: keep fast toNumpy path on newer Pillow by passing setimage extents
 #               2026/03/06: fixed castString function for Windows, added file check functions
@@ -18,6 +19,7 @@
 import os
 import sys
 import time
+import uuid
 import json
 import struct
 import shutil
@@ -248,6 +250,78 @@ def saveSettings(file, vars, start="automation_level", end="external_map_dir"):
             break
     with open(file, "w") as f:
         config.write(f)
+
+def _retryWhileLocked(operation, attempts=50, delay=0.1):
+    """Retries a file operation that fails on Windows while another process has the file open (e.g. GUI or pipeline reading it)."""
+
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+def _writeJsonTemp(file, data, **kwargs):
+    """Writes json to a temporary file next to file (hidden, unique per writer, not matching any glob for json files)."""
+
+    file = Path(file)
+    temp_file = file.with_name(f".{file.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(temp_file, "w") as f:
+            json.dump(data, f, **kwargs)
+    except BaseException:
+        temp_file.unlink(missing_ok=True)
+        raise
+    return temp_file
+
+def writeJsonAtomic(file, data, **kwargs):
+    """Writes json via a temporary file, so other processes never read a partially written file."""
+
+    temp_file = _writeJsonTemp(file, data, **kwargs)
+    _retryWhileLocked(lambda: os.replace(temp_file, file))
+
+def writePointFiles(map_dir, map_name, areas, empty_area=None, keep=()):
+    """Writes point files of all target areas of a map (None for areas to skip) and then removes point files of previous areas (except files in keep).
+
+    Every point file is replaced atomically. All new files are written to temporary files first and then swapped in and old areas
+    removed right after each other, so readers (pipeline, GUI) will hardly ever see a mixed set if the number of areas changes.
+    Without areas, an empty point file is written so the map counts as processed.
+    """
+
+    map_dir = Path(map_dir)
+    files = {map_dir / f"{map_name}_points{a}.json": area for a, area in enumerate(areas) if area is not None}
+    if not files:
+        files = {map_dir / f"{map_name}_points.json": empty_area if empty_area is not None else {"points": [], "scores": [], "geo_points": []}}
+
+    temp_files = {}
+    try:
+        for file, area in files.items():
+            temp_files[file] = _writeJsonTemp(file, area, indent=4, default=convertToTaggedString)
+    except BaseException:
+        for temp_file in temp_files.values():
+            temp_file.unlink(missing_ok=True)
+        raise
+
+    for file, temp_file in temp_files.items():
+        _retryWhileLocked(lambda: os.replace(temp_file, file))
+
+    keep = [Path(file) for file in keep]
+    for file in map_dir.glob(map_name + "_points*.json"):
+        if file not in files and file not in keep:
+            _retryWhileLocked(lambda: file.unlink(missing_ok=True))
+
+def countPoints(point_files):
+    """Counts targets in point files, skipping files that cannot be read (e.g. being written by another process)."""
+
+    point_num = 0
+    for file in point_files:
+        try:
+            with open(file, "r") as f:
+                point_num += len(json.load(f, object_hook=revertTaggedString)["points"])
+        except (OSError, ValueError, KeyError):
+            log(f"WARNING: Could not read point file [{Path(file).name}]. Skipping...")
+    return point_num
 
 def modelNotFoundMessage(model_name, path):
     """Explains a missing model. Most common cause: SerialEM runs a different Python environment (PathToPython) than the one the model was imported into."""

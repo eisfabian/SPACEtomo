@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/07
 # Revision:     v1.3
-# Last Change:  2026/11/19: prepareForAcquisition reports failure
+# Last Change:  2026/11/27: point files written atomically, previous targets kept until new ones are written
+#               2026/11/19: prepareForAcquisition reports failure
 #               2026/11/14: fixed map at nav index 0 treated as missing
 #               2026/07/17: stamp virtual maps with View mag/ConSet/scale so SerialEM treats them as View
 #               2026/07/10: scale virtual _view.mrc maps to View pixel size for non-View montages
@@ -340,8 +341,19 @@ class Targets:
         if len(point_files) > 0:
             # Instantiate target area for each file
             self.areas = []
+            self.skipped_files = []
             for file in point_files:
-                area = TargetArea(file=file)
+                area = None
+                for attempt in range(3):            # File might be replaced by another process right now
+                    try:
+                        area = TargetArea(file=file)
+                        break
+                    except (OSError, ValueError, KeyError):
+                        time.sleep(0.2)
+                if area is None:
+                    log(f"WARNING: Could not read point file [{file.name}]. Skipping...")
+                    self.skipped_files.append(file)     # Not removed when saving
+                    continue
                 # Only load non-empty point files
                 if len(area) > 0:
                     self.areas.append(area)
@@ -357,25 +369,11 @@ class Targets:
     def exportTargets(self, settings=None):
         """Exports all target areas to json files."""
 
-        # Check for existing point files and delete them
-        point_files = sorted(self.map_dir.glob(self.map_name + "_points*.json"))
-        if len(point_files) > 0:
-            log("NOTE: Previous targets were deleted.")
-            for file in point_files:
-                # Delete file on path
-                file.unlink()
-
         meta_data = {"pix_size": self.map_pix_size, "img_size": self.map_dims, "datetime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())}
 
-        if self.areas:
-            for a, area in enumerate(self.areas):
-                if not area: continue   # Don't save empty areas
-                file = self.map_dir / (self.map_name + f"_points{a}.json")
-                area.exportToJson(file, settings, meta_data)
-        else:
-            # Write empty points file to ensure empty targets file is written and map is considered processed
-            with open(self.map_dir / (self.map_name + "_points.json"), "w") as f:
-                json.dump({"points": [], "scores": [], "geo_points": [], "meta_data": meta_data}, f)    
+        # Replaces previous point files (empty areas are not saved; without targets an empty points file ensures the map is considered processed)
+        utils.writePointFiles(self.map_dir, self.map_name, [area.toDict(settings, meta_data) if area else None for area in self.areas],
+                              empty_area={"points": [], "scores": [], "geo_points": [], "meta_data": meta_data}, keep=getattr(self, "skipped_files", []))
 
         # Update settings
         if settings:
@@ -448,6 +446,11 @@ class TargetArea:
     def exportToJson(self, file, settings=None, meta_data=None):
         """Writes targets to json file."""
 
+        utils.writeJsonAtomic(file, self.toDict(settings, meta_data), indent=4, default=utils.convertToTaggedString)
+
+    def toDict(self, settings=None, meta_data=None):
+        """Returns targets as dict for json export."""
+
         # Convert to dictionary
         output_dict = {"points": self.points, "ld_areas": self.ld_areas, "scores": self.scores, "geo_points": self.geo_points}
 
@@ -464,9 +467,7 @@ class TargetArea:
             TargetArea.settings = settings
         output_dict["meta_data"] = meta_data if meta_data else self.meta_data
 
-        # Write to file
-        with open(file, "w") as f:
-            json.dump(output_dict, f, indent=4, default=utils.convertToTaggedString)
+        return output_dict
 
     def addPoint(self, coords, geo=False, ld_area="R", score=100):
         """Adds new point at coords."""

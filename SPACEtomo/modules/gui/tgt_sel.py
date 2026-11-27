@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/03/20
 # Revision:     v1.3
-# Last Change:  2026/11/24: segmentation model info from SPACEmonitor for external processing (#10)
+# Last Change:  2026/11/27: point files kept until new targets are written, unreadable point files skipped
+#               2026/11/24: segmentation model info from SPACEmonitor for external processing (#10)
 #               2026/11/08: wait for background loading before closing (segfault on close)
 #               2026/06/16: matched click area to LD FOV, prefer closer geo point, fixed drag release snapping
 #               2025/08/25: added LD area selection in tgt menu, removed any target overlay texture code
@@ -264,14 +265,7 @@ class TargetGUI:
         self.map_list_tgtnum = []
         for m_name in self.map_list:
             point_files = sorted(self.cur_dir.glob(m_name + "_points*.json"))
-            point_num = 0
-            if len(point_files) > 0:
-                for file in point_files:
-                    # Load json data
-                    with open(file, "r") as f:
-                        point_data = json.load(f, object_hook=utils.revertTaggedString)
-                        point_num += len(point_data["points"])
-            self.map_list_tgtnum.append(point_num)
+            self.map_list_tgtnum.append(utils.countPoints(point_files))
 
         # Check for changes
         if len(self.map_list) != prev_map_num or sum(self.map_list_tgtnum) != prev_tgt_num:
@@ -293,12 +287,7 @@ class TargetGUI:
         point_files = sorted(self.cur_dir.glob(self.map_name + "_points*.json"))
         if len(point_files) > 0:
             # Check if any points in point files
-            point_num = 0
-            for file in point_files:
-                # Load json data
-                with open(file, "r") as f:
-                    point_data = json.load(f, object_hook=utils.revertTaggedString)
-                    point_num += len(point_data["points"])
+            point_num = utils.countPoints(point_files)
 
             # Arrange opening of prompt to load point files
             if point_num > 0:
@@ -1040,11 +1029,7 @@ class TargetGUI:
     def runTargetSelection(self):
         """Calls the target selection procedure."""
 
-        # Check for existing point files and delete them
-        point_files = sorted(self.cur_dir.glob(self.map_name + "_points*.json"))
-        for file in point_files:
-            # Delete file
-            file.unlink()
+        # Previous point files are replaced when the new targets are written (the pipeline must not find the map without targets meanwhile)
 
         # Delete previous targets
         self.clearTargets()

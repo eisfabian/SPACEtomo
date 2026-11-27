@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2023/10/04
 # Revision:     v1.2dev
-# Last Change:  2026/11/24: missing model error names the Python environment, model info shared by SPACEmonitor for external processing (#10)
+# Last Change:  2026/11/27: point files written atomically, stale target areas removed
+#               2026/11/24: missing model error names the Python environment, model info shared by SPACEmonitor for external processing (#10)
 #               2026/11/08: DUMMY mode segments maps with the ground truth of the synthetic grid
 #               2024/08/21: removed SPACE_DIR, fixed map staying in run list when error is detected
 #               2024/07/31: allowed for empty seg to be 1x1 image
@@ -680,16 +681,8 @@ class Lamella:
 
     # Export points
     def exportPoints(self):
-        if len(self.targets) > 0:
-            for t, target_area in enumerate(self.targets):
-                #target_area["geo_points"] = self.geo_points
-                #lamella = {"points": self.points, "point_scores": self.point_scores, "geo_points": self.geo_points}
-                with open(os.path.join(self.map_dir, self.map_name + "_points" + str(t) + ".json"), "w+") as f:
-                    json.dump(target_area, f, indent=4, default=utils.convertToTaggedString)
-        else:
-            # Write empty points file to ensure empty targets file is written and map is considered processed
-            with open(os.path.join(self.map_dir, self.map_name + "_points.json"), "w+") as f:
-                json.dump({"points": [], "scores": [], "geo_points": []}, f)            
+        # Replaces point files of a previous run (without targets an empty points file ensures the map is considered processed)
+        utils.writePointFiles(self.map_dir, self.map_name, list(self.targets))
 
 
 # Function to instantiate lamella and run target selection from any script
