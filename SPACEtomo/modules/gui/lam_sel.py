@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/04/26
 # Revision:     v1.4
-# Last Change:  2026/11/08: pixel size input accepts decimals
+# Last Change:  2026/11/29: fixed swapped axes in box clipping and YOLO label export, YOLO labels of moved boxes
+#               2026/11/08: pixel size input accepts decimals
 #               2026/02/02: added renaming of ROIs
 #               2025/04/12: added InfoBoxManager to stack popups, fixed tooltips of hidden buttons showing up
 #               2025/03/13: renamed lamella to ROI
@@ -87,6 +88,12 @@ class RegionBox(PlotBox):
 
 class GridGUI:
 
+    def clipToMap(self, coords):
+        """Clips plot coordinates [µm] to the map (plot x is the map width, plot y the map height)."""
+
+        dims_plot = np.flip(np.array(self.loaded_map.img.shape[:2])) * self.loaded_map.pix_size / 1000
+        return np.clip(coords, 0, dims_plot)
+
     def mouseClick(self, sender, app_data):
         """Handles all mouse clicks on plot."""
 
@@ -98,7 +105,7 @@ class GridGUI:
 
         if dpg.is_mouse_button_down(dpg.mvMouseButton_Left) and (dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)) and len(self.plot.img) > 0:
             # Clip box dims to map bounds
-            mouse_coords = np.array((np.clip(mouse_coords[0], 0, self.loaded_map.img.shape[0] * self.loaded_map.pix_size / 1000), np.clip(mouse_coords[1], 0, self.loaded_map.img.shape[1] * self.loaded_map.pix_size / 1000)))
+            mouse_coords = self.clipToMap(mouse_coords)
 
             if len(self.plot.boxes) > 0:
                 for b, box in enumerate(self.plot.boxes):
@@ -220,7 +227,7 @@ class GridGUI:
         # End drawing of ROI box
         if self.mouse_box is not None:
             # Clip box dims to map bounds
-            mouse_coords = np.array((np.clip(mouse_coords[0], 0, self.loaded_map.img.shape[0] * self.loaded_map.pix_size / 1000), np.clip(mouse_coords[1], 0, self.loaded_map.img.shape[1] * self.loaded_map.pix_size / 1000)))
+            mouse_coords = self.clipToMap(mouse_coords)
 
             self.mouse_box.updateP2(mouse_coords)
             self.plot.boxes.append(self.mouse_box)
@@ -819,9 +826,10 @@ class GridGUI:
         labels = []
         for box in self.plot.boxes:
             c = box.cat
-            # Scale coords to relative img coords
-            x, y = box.coords * 1000 / self.loaded_map.pix_size / np.array(self.loaded_map.img.shape)
-            w, h = np.abs((box.p2 - box.p1)) * 1000 / self.loaded_map.pix_size / np.array(self.loaded_map.img.shape)
+            # Scale coords to relative img coords (plot x is the map width, plot y the map height)
+            dims_px = np.flip(np.array(self.loaded_map.img.shape[:2]))
+            x, y = box.center * 1000 / self.loaded_map.pix_size / dims_px     # coords is not updated when the box is dragged
+            w, h = np.abs((box.p2 - box.p1)) * 1000 / self.loaded_map.pix_size / dims_px
             # Invert y axis
             y = 1 - y
             labels.append([c, x, y, w, h])
@@ -1027,7 +1035,7 @@ class GridGUI:
         for box in self.plot.boxes:
             c = box.cat
             # Scale coords to img coords
-            x, y = box.coords * 1000 / self.loaded_map.pix_size
+            x, y = box.center * 1000 / self.loaded_map.pix_size
             w, h = np.abs((box.p2 - box.p1)) * 1000 / self.loaded_map.pix_size# + np.array([10, 10])
             # Invert y axis
             y = self.loaded_map.img.shape[0] - y
