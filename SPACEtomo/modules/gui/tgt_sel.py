@@ -6,7 +6,7 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/03/20
 # Revision:     v1.3
-# Last Change:  2026/11/30: Confirm all maps saves unsaved targets first and locks the current map
+# Last Change:  2026/11/30: Confirm all maps saves unsaved targets first and locks the current map, discarded preloaded textures deleted on render thread, deferred actions cleared on close
 #               2026/11/27: point files kept until new targets are written, unreadable point files skipped
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing (#10)
 #               2026/11/08: wait for background loading before closing (segfault on close)
@@ -66,7 +66,7 @@ from SPACEtomo.modules.gui.thmb import MapWindow
 from SPACEtomo.modules.gui.flm import FlmWindow
 from SPACEtomo.modules.gui.menu import Menu
 from SPACEtomo.modules.gui.info import InfoBoxManager, InfoBox, StatusLine, saveSnapshot
-from SPACEtomo.modules.gui.plot import Plot, PlotBox, PlotPolygon
+from SPACEtomo.modules.gui.plot import Plot, PlotBox, PlotPolygon, deleteIfExists
 from SPACEtomo.modules.gui.map import MMap, Segmentation
 from SPACEtomo.modules.tgt import Targets
 from SPACEtomo.modules import utils
@@ -399,11 +399,9 @@ class TargetGUI:
         else:
             # Discard wrong preloaded map to allow preloading next map
             if self.preloaded_data:
-                # Delete preloaded textures
+                # Delete preloaded textures on render thread (freeing textures from callback threads while rendering crashes)
                 for tex in self.preloaded_data["textures"]:
-                    if dpg.does_item_exist(tex):
-                        dpg.delete_item(tex)
-                        dpg.split_frame(delay=10) # helps to reduce Segmentation fault crashes
+                    gui.defer_to_main(deleteIfExists, tex)
                 self.preloaded_data = None
 
             # Load map file
@@ -2314,3 +2312,4 @@ class TargetGUI:
 
         # Let background loading (map preload, thumbnails) finish before the caller destroys the DPG context (segfault on close)
         self.executor.shutdown(wait=True, cancel_futures=True)
+        gui.clear_deferred()

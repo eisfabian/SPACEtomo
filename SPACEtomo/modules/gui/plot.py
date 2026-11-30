@@ -6,7 +6,7 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/08
 # Revision:     v1.3
-# Last Change:  2026/11/30: fixed crash when a texture shared by two plots is deleted twice
+# Last Change:  2026/11/30: fixed crash when a texture shared by two plots is deleted twice, all texture deletes on render thread
 #               2025/08/24: added support for draw nodes
 #               2025/03/07: added PlotPolygon
 #               2025/01/30: added shifting of img series without replotting
@@ -156,10 +156,8 @@ class Plot:
             self.img[id]["tex"] = texture
             dpg.configure_item(self.img[id]["plot"], texture_tag=texture)
 
-            # Delete old texture
-            if dpg.does_item_exist(old_tex): 
-                dpg.delete_item(old_tex)
-                dpg.split_frame(delay=10)                       # helps to reduce Segmentation fault crashes
+            # Delete old texture on render thread (freeing textures from callback threads while rendering crashes)
+            defer_to_main(deleteIfExists, old_tex)
 
         # Update bounds
         if bounds is not None:
@@ -176,10 +174,8 @@ class Plot:
             self.overlays[id]["tex"] = texture
             dpg.configure_item(self.overlays[id]["plot"], texture_tag=texture)
 
-            # Delete old texture
-            if dpg.does_item_exist(old_tex): 
-                dpg.delete_item(old_tex)
-                dpg.split_frame(delay=10)                       # helps to reduce Segmentation fault crashes
+            # Delete old texture on render thread (freeing textures from callback threads while rendering crashes)
+            defer_to_main(deleteIfExists, old_tex)
 
         # Update bounds
         if bounds is not None:
@@ -269,8 +265,7 @@ class Plot:
             if dpg.does_item_exist(overlay["plot"]): 
                 dpg.delete_item(overlay["plot"])
             if delete_textures and dpg.does_item_exist(overlay["tex"]):
-                dpg.delete_item(overlay["tex"])
-                dpg.split_frame(delay=10)                   # helps to reduce Segmentation fault crashes
+                defer_to_main(deleteIfExists, overlay["tex"])
 
         self.overlays = remaining_list
 

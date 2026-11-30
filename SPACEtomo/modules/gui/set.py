@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/05/31
 # Revision:     v1.4
-# Last Change:  2026/11/24: segmentation model info from SPACEmonitor for external processing, no crash without model (#10)
+# Last Change:  2026/11/30: deferred GUI actions cleared on close
+#               2026/11/24: segmentation model info from SPACEmonitor for external processing, no crash without model (#10)
 #               2026/01/31: finished GUI rework
 #               2025/06/01: added external SerialEM connection
 #               2025/05/31: Copy most of lam_sel
@@ -1150,6 +1151,8 @@ class SettingsGUI:
             gui.flush_deferred()
 
             dpg.render_dearpygui_frame()
+
+        gui.clear_deferred()
 
 
 if __name__ == "__main__":

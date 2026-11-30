@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/04/26
 # Revision:     v1.4
-# Last Change:  2026/11/29: fixed swapped axes in box clipping and YOLO label export, YOLO labels of moved boxes
+# Last Change:  2026/11/30: deferred GUI actions cleared on close
+#               2026/11/29: fixed swapped axes in box clipping and YOLO label export, YOLO labels of moved boxes
 #               2026/11/08: pixel size input accepts decimals
 #               2026/02/02: added renaming of ROIs
 #               2025/04/12: added InfoBoxManager to stack popups, fixed tooltips of hidden buttons showing up
@@ -1475,3 +1476,5 @@ class GridGUI:
             gui.flush_deferred()
 
             dpg.render_dearpygui_frame()
+
+        gui.clear_deferred()

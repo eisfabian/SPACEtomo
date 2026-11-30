@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/04/26
 # Revision:     v1.3
-# Last Change:  2025/08/24: finalized new target overlay draw function
+# Last Change:  2026/11/30: a failing deferred action no longer stops the render loop, queue cleared when a GUI closes
+#               2025/08/24: finalized new target overlay draw function
 #               2025/03/14: added dense pattern icon
 #               2025/03/07: added more icons, added toggled button theme
 #               2024/12/20: added arrow icons for cursor
@@ -55,7 +56,17 @@ def flush_deferred():
     n = len(_deferred_actions)
     for _ in range(n):
         fn, args, kwargs = _deferred_actions.pop(0)
-        fn(*args, **kwargs)
+        try:
+            fn(*args, **kwargs)
+        except Exception as err:        # Runs inside the render loop: an exception would close the GUI
+            import traceback
+            from SPACEtomo.modules.utils import log
+            log(f"ERROR: GUI action {getattr(fn, '__name__', fn)} failed: {err}")
+            log(f"DEBUG: {traceback.format_exc()}")
+
+def clear_deferred():
+    """Drops queued actions when a GUI closes (item IDs restart in a new DearPyGui context, leftover deletes could hit other items)."""
+    _deferred_actions.clear()
 
 ### GUI CONFIG ###
 
