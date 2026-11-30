@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/08
 # Revision:     v1.3
-# Last Change:  2025/08/24: added support for draw nodes
+# Last Change:  2026/11/30: fixed crash when a texture shared by two plots is deleted twice
+#               2025/08/24: added support for draw nodes
 #               2025/03/07: added PlotPolygon
 #               2025/01/30: added shifting of img series without replotting
 #               2024/11/18: moved all texture deletions after plot deletions
@@ -23,6 +24,12 @@ import dearpygui.dearpygui as dpg
 from SPACEtomo.modules.gui.gui import COLORS
 
 from SPACEtomo.modules.gui.gui import defer_to_main
+
+def deleteIfExists(item):
+    """Deletes DearPyGui item unless it was already deleted (deferred deletes run later, e.g. for a texture shown in two plots)."""
+
+    if dpg.does_item_exist(item):
+        dpg.delete_item(item)
 
 class Plot:
     """Class to hold and organize all plotted objects."""
@@ -226,7 +233,7 @@ class Plot:
             if dpg.does_item_exist(img["plot"]): 
                 dpg.delete_item(img["plot"])
             if delete_textures and dpg.does_item_exist(img["tex"]):
-                defer_to_main(dpg.delete_item, img["tex"])
+                defer_to_main(deleteIfExists, img["tex"])
 
         self.img = remaining_list
 
