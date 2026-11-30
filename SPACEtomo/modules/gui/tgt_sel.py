@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/03/20
 # Revision:     v1.3
-# Last Change:  2026/11/27: point files kept until new targets are written, unreadable point files skipped
+# Last Change:  2026/11/30: Confirm all maps saves unsaved targets first and locks the current map
+#               2026/11/27: point files kept until new targets are written, unreadable point files skipped
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing (#10)
 #               2026/11/08: wait for background loading before closing (segfault on close)
 #               2026/06/16: matched click area to LD FOV, prefer closer geo point, fixed drag release snapping
@@ -1625,10 +1626,19 @@ class TargetGUI:
     def markAllInspected(self, sender, app_data, user_data):
         """Marks all maps as inspected!"""
 
+        # Save targets if unsaved changes (the pipeline uses the point files as soon as a map is inspected)
+        if dpg.is_item_shown(self.menu_right.all_elements["butsave"]):
+            self.saveTargets()
+
         for map_name in self.map_list:
             (self.cur_dir / (map_name + "_inspected.txt")).touch(exist_ok=True)
 
         self.inspected = True
+
+        # Lock current map as in markInspected
+        self.menu_right.hide()
+        dpg.show_item("inspected")
+        self.map_window.update(self.map_name, self.map_list, self.map_list_tgtnum)
 
         self.checkAllInspected()
 
