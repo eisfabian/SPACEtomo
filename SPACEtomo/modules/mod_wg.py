@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/14
 # Revision:     v1.4
-# Last Change:  2026/11/24: missing model error names the Python environment (#10)
+# Last Change:  2026/11/30: fixed lamella closest to image centre using swapped image axes
+#               2026/11/24: missing model error names the Python environment (#10)
 #               2026/11/19: fixed excluded lamella classes not applied on first detection
 #               2026/11/07: fixed BBox.scale shifting the box and padding less than the factor
 #               2026/02/04: added support for saving and loading custom box names
@@ -272,7 +273,8 @@ class Boxes:
                 self.boxes = sorted(self.boxes, key=lambda box: box.y_max, reverse=True)
         elif key == "center_dist":
             if self.img_size is not None:
-                self.boxes = sorted(self.boxes, key=lambda box: np.linalg.norm(box.center - self.img_size // 2), reverse=reverse)
+                img_center = np.flip(np.array(self.img_size[:2])) / 2       # img_size is (rows, cols), box centers are (x, y)
+                self.boxes = sorted(self.boxes, key=lambda box: np.linalg.norm(box.center - img_center), reverse=reverse)
             else:
                 log("ERROR: Can't sort by distance from center, because image size is not known!")
         elif hasattr(self.boxes[0], key):
