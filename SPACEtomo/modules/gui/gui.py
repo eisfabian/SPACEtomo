@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/04/26
 # Revision:     v1.3
-# Last Change:  2026/11/30: a failing deferred action no longer stops the render loop, queue cleared when a GUI closes
+# Last Change:  2026/12/01: keyboard shortcuts ignored while typing in input fields or a file dialog is open
+#               2026/11/30: a failing deferred action no longer stops the render loop, queue cleared when a GUI closes
 #               2025/08/24: finalized new target overlay draw function
 #               2025/03/14: added dense pattern icon
 #               2025/03/07: added more icons, added toggled button theme
@@ -27,6 +28,7 @@
 # ===================================================================
 
 import time
+import inspect
 import numpy as np
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -67,6 +69,41 @@ def flush_deferred():
 def clear_deferred():
     """Drops queued actions when a GUI closes (item IDs restart in a new DearPyGui context, leftover deletes could hit other items)."""
     _deferred_actions.clear()
+
+### KEYBOARD SHORTCUTS ###
+
+def isTyping():
+    """Checks if an input field is being edited (focused alone is not enough: DearPyGui reports the first input as focused before any click)."""
+
+    # File dialogs (their file name box is not a separate item)
+    if any(dpg.does_item_exist(dialog) and dpg.is_item_shown(dialog) for dialog in _file_dialogs):
+        return True
+
+    item = dpg.get_focused_item()
+    if not item or not dpg.does_item_exist(item):
+        return False
+    item_type = dpg.get_item_type(item).split("::")[-1]
+    return item_type.startswith(("mvInput", "mvDrag", "mvSlider")) and bool(dpg.is_item_active(item))
+
+def shortcutGuard(callback):
+    """Wraps a key press callback to skip it while typing. Passes (sender, app_data, user_data) like DearPyGui, cut to the callback's positional parameters."""
+
+    params = inspect.signature(callback).parameters.values()
+    if any(param.kind == param.VAR_POSITIONAL for param in params):
+        num_args = 3
+    else:
+        num_args = min(3, sum(param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) for param in params))
+
+    def guarded(sender, app_data, user_data):
+        if isTyping():
+            return
+        return callback(*(sender, app_data, user_data)[:num_args])
+    return guarded
+
+def addShortcut(key, callback, **kwargs):
+    """Adds key press handler that does not fire while typing in an input field."""
+
+    return dpg.add_key_press_handler(key, callback=shortcutGuard(callback), **kwargs)
 
 ### GUI CONFIG ###
 
@@ -965,7 +1002,11 @@ def askForSave():
     # TODO check for saving conditions
     dpg.stop_dearpygui()
 
+_file_dialogs = []      # Tags of file dialogs (no shortcuts while one is open)
+
 def fileNav(tag, callback, dir=False, extensions=[], default_path=""):
+    if tag not in _file_dialogs:
+        _file_dialogs.append(tag)
     with dpg.file_dialog(directory_selector=dir, default_path=default_path, show=False, callback=callback, tag=tag, cancel_callback=cancel_callback, width=700 ,height=400): 
         dpg.add_file_extension(".*") 
         for ext in extensions:

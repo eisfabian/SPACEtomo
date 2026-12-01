@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/04/26
 # Revision:     v1.4
-# Last Change:  2026/11/30: deferred GUI actions cleared on close
+# Last Change:  2026/12/01: shortcuts ignored while typing in input fields
+#               2026/11/30: deferred GUI actions cleared on close
 #               2026/11/29: fixed swapped axes in box clipping and YOLO label export, YOLO labels of moved boxes
 #               2026/11/08: pixel size input accepts decimals
 #               2026/02/02: added renaming of ROIs
@@ -1273,32 +1274,32 @@ class GridGUI:
                 dpg.add_mouse_move_handler(tag="auto_load_map", callback=lambda: self.loadMap(None, {"selections": {self.file.name: self.file}}, None))
 
             # Shortcuts
-            dpg.add_key_press_handler(dpg.mvKey_H, callback=self.showHelp)
-            dpg.add_key_press_handler(dpg.mvKey_F, callback=lambda: dpg.show_item("mapfile"))
-            dpg.add_key_press_handler(dpg.mvKey_N, callback=self.loadNextMap, tag="key_next")
-            dpg.add_key_press_handler(dpg.mvKey_T, callback=self.toggleTiles)
-            dpg.add_key_press_handler(dpg.mvKey_G, callback=self.toggleGrid)
-            dpg.add_key_press_handler(dpg.mvKey_A, callback=self.toggleAdvanced)
-            dpg.add_key_press_handler(dpg.mvKey_D, callback=self.callLamellaDetection)
-            dpg.add_key_press_handler(dpg.mvKey_S, callback=self.saveROIs)
-            dpg.add_key_press_handler(dpg.mvKey_Y, callback=self.saveLabel)
-            dpg.add_key_press_handler(dpg.mvKey_R, callback=self.rescaleMap)
-            dpg.add_key_press_handler(dpg.mvKey_E, callback=self.splitTilesForExport)
-            dpg.add_key_press_handler(dpg.mvKey_C, callback=self.datasetComposition)
-            dpg.add_key_press_handler(dpg.mvKey_Down, callback=self.nextROI)
-            dpg.add_key_press_handler(dpg.mvKey_Up, callback=self.prevROI)
+            gui.addShortcut(dpg.mvKey_H, callback=self.showHelp)
+            gui.addShortcut(dpg.mvKey_F, callback=lambda: dpg.show_item("mapfile"))
+            gui.addShortcut(dpg.mvKey_N, callback=self.loadNextMap, tag="key_next")
+            gui.addShortcut(dpg.mvKey_T, callback=self.toggleTiles)
+            gui.addShortcut(dpg.mvKey_G, callback=self.toggleGrid)
+            gui.addShortcut(dpg.mvKey_A, callback=self.toggleAdvanced)
+            gui.addShortcut(dpg.mvKey_D, callback=self.callLamellaDetection)
+            gui.addShortcut(dpg.mvKey_S, callback=self.saveROIs)
+            gui.addShortcut(dpg.mvKey_Y, callback=self.saveLabel)
+            gui.addShortcut(dpg.mvKey_R, callback=self.rescaleMap)
+            gui.addShortcut(dpg.mvKey_E, callback=self.splitTilesForExport)
+            gui.addShortcut(dpg.mvKey_C, callback=self.datasetComposition)
+            gui.addShortcut(dpg.mvKey_Down, callback=self.nextROI)
+            gui.addShortcut(dpg.mvKey_Up, callback=self.prevROI)
 
             # Setup shortcuts for class selection (loop does not work for callback lambda assignment)
-            if len(config.WG_model_categories) > 0: dpg.add_key_press_handler(dpg.mvKey_NumPad0, callback=lambda: self.catROI(None, config.WG_model_categories[0], None))
-            if len(config.WG_model_categories) > 1: dpg.add_key_press_handler(dpg.mvKey_NumPad1, callback=lambda: self.catROI(None, config.WG_model_categories[1], None))
-            if len(config.WG_model_categories) > 2: dpg.add_key_press_handler(dpg.mvKey_NumPad2, callback=lambda: self.catROI(None, config.WG_model_categories[2], None))
-            if len(config.WG_model_categories) > 3: dpg.add_key_press_handler(dpg.mvKey_NumPad3, callback=lambda: self.catROI(None, config.WG_model_categories[3], None))
-            if len(config.WG_model_categories) > 4: dpg.add_key_press_handler(dpg.mvKey_NumPad4, callback=lambda: self.catROI(None, config.WG_model_categories[4], None))
-            if len(config.WG_model_categories) > 5: dpg.add_key_press_handler(dpg.mvKey_NumPad5, callback=lambda: self.catROI(None, config.WG_model_categories[5], None))
-            if len(config.WG_model_categories) > 6: dpg.add_key_press_handler(dpg.mvKey_NumPad6, callback=lambda: self.catROI(None, config.WG_model_categories[6], None))
-            if len(config.WG_model_categories) > 7: dpg.add_key_press_handler(dpg.mvKey_NumPad7, callback=lambda: self.catROI(None, config.WG_model_categories[7], None))
-            if len(config.WG_model_categories) > 8: dpg.add_key_press_handler(dpg.mvKey_NumPad8, callback=lambda: self.catROI(None, config.WG_model_categories[8], None))
-            if len(config.WG_model_categories) > 9: dpg.add_key_press_handler(dpg.mvKey_NumPad9, callback=lambda: self.catROI(None, config.WG_model_categories[9], None))
+            if len(config.WG_model_categories) > 0: gui.addShortcut(dpg.mvKey_NumPad0, callback=lambda: self.catROI(None, config.WG_model_categories[0], None))
+            if len(config.WG_model_categories) > 1: gui.addShortcut(dpg.mvKey_NumPad1, callback=lambda: self.catROI(None, config.WG_model_categories[1], None))
+            if len(config.WG_model_categories) > 2: gui.addShortcut(dpg.mvKey_NumPad2, callback=lambda: self.catROI(None, config.WG_model_categories[2], None))
+            if len(config.WG_model_categories) > 3: gui.addShortcut(dpg.mvKey_NumPad3, callback=lambda: self.catROI(None, config.WG_model_categories[3], None))
+            if len(config.WG_model_categories) > 4: gui.addShortcut(dpg.mvKey_NumPad4, callback=lambda: self.catROI(None, config.WG_model_categories[4], None))
+            if len(config.WG_model_categories) > 5: gui.addShortcut(dpg.mvKey_NumPad5, callback=lambda: self.catROI(None, config.WG_model_categories[5], None))
+            if len(config.WG_model_categories) > 6: gui.addShortcut(dpg.mvKey_NumPad6, callback=lambda: self.catROI(None, config.WG_model_categories[6], None))
+            if len(config.WG_model_categories) > 7: gui.addShortcut(dpg.mvKey_NumPad7, callback=lambda: self.catROI(None, config.WG_model_categories[7], None))
+            if len(config.WG_model_categories) > 8: gui.addShortcut(dpg.mvKey_NumPad8, callback=lambda: self.catROI(None, config.WG_model_categories[8], None))
+            if len(config.WG_model_categories) > 9: gui.addShortcut(dpg.mvKey_NumPad9, callback=lambda: self.catROI(None, config.WG_model_categories[9], None))
 
         # Create item handlers
         with dpg.item_handler_registry(tag="plot_hover_handler") as item_handler:

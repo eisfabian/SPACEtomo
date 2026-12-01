@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/03/20
 # Revision:     v1.3
-# Last Change:  2026/11/30: Confirm all maps saves unsaved targets first and locks the current map, discarded preloaded textures deleted on render thread, deferred actions cleared on close
+# Last Change:  2026/12/01: shortcuts ignored while typing in input fields
+#               2026/11/30: Confirm all maps saves unsaved targets first and locks the current map, discarded preloaded textures deleted on render thread, deferred actions cleared on close
 #               2026/11/27: point files kept until new targets are written, unreadable point files skipped
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing (#10)
 #               2026/11/08: wait for background loading before closing (segfault on close)
@@ -1981,14 +1982,14 @@ class TargetGUI:
             dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Left, callback=self.mouseDrag)
 
             # Shortcuts
-            dpg.add_key_press_handler(dpg.mvKey_H, callback=self.showHelp)
-            dpg.add_key_press_handler(dpg.mvKey_N, callback=lambda: self.selectMap(next_map=True))
-            dpg.add_key_press_handler(dpg.mvKey_A, callback=self.toggleAdvanced)
-            dpg.add_key_press_handler(dpg.mvKey_D, callback=self.toggleDensePattern)
-            dpg.add_key_press_handler(dpg.mvKey_P, callback=self.togglePolygonMode)
-            dpg.add_key_press_handler(dpg.mvKey_Spacebar, callback=lambda: self.map_window.show())
-            dpg.add_key_press_handler(dpg.mvKey_R, callback=lambda: self.lm_window.show() if not dpg.is_item_shown(self.lm_window.window) else self.lm_window.hide())
-            dpg.add_key_press_handler(dpg.mvKey_T, callback=lambda: self.lm_window.toggleOverlay())
+            gui.addShortcut(dpg.mvKey_H, callback=self.showHelp)
+            gui.addShortcut(dpg.mvKey_N, callback=lambda: self.selectMap(next_map=True))
+            gui.addShortcut(dpg.mvKey_A, callback=self.toggleAdvanced)
+            gui.addShortcut(dpg.mvKey_D, callback=self.toggleDensePattern)
+            gui.addShortcut(dpg.mvKey_P, callback=self.togglePolygonMode)
+            gui.addShortcut(dpg.mvKey_Spacebar, callback=lambda: self.map_window.show())
+            gui.addShortcut(dpg.mvKey_R, callback=lambda: self.lm_window.show() if not dpg.is_item_shown(self.lm_window.window) else self.lm_window.hide())
+            gui.addShortcut(dpg.mvKey_T, callback=lambda: self.lm_window.toggleOverlay())
 
         with dpg.item_handler_registry(tag="point_tooltip_handler"):
             dpg.add_item_hover_handler(callback=self.targetTooltip)
