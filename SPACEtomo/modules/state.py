@@ -1,305 +1,235 @@
 #!/usr/bin/env python
 # ===================================================================
-# Purpose:      Run state management for SPACEtomo script recovery and monitoring.
-#               Tracks which pipeline steps have been completed and their outcomes,
-#               enabling recovery after crashes and external progress monitoring.
+# Purpose:      Run state record for SPACEtomo: which pipeline step of a grid ran last
+#               and how it ended, for resuming after a stop or crash and for monitoring.
 # Author:       Fabian Eisenstein
 # Created:      2026/02/28
 # Revision:     v1.4
-# Last Change:  2026/03/06: removed in-memory cache, removed GridRunManager,
+# Last Change:  2026/12/15: reworked into a step record for run.py (no step skipping, no file cleanup)
+#               2026/03/06: removed in-memory cache, removed GridRunManager,
 #                            removed loadCriticalData, fixed timestamps,
 #                            added syncFromFiles, added cleanupPartialFiles
 # ===================================================================
 
 import json
+import time
 from datetime import datetime
-from pathlib import Path
 from enum import Enum
-from typing import Optional
+from pathlib import Path
 from SPACEtomo.modules.utils import log
 
 
 class Step(Enum):
-    """Pipeline execution steps, in order of execution."""
-    WG_MAP = "wg_map"
-    IM_ALIGN = "im_align"
-    MM_MAP = "mm_map"
-    TARGET_SETUP = "target_setup"
-    ACQUISITION = "acquisition"
+    """Pipeline steps of run.py, in order of execution."""
+    WG_MAP = "wg_map"                   # WG montage, lamella detection, inspection, ROIs in navigator (level 1)
+    IM_ALIGN = "im_align"               # IM alignment of ROIs (level 2)
+    MM_MAP = "mm_map"                   # MM montages (level 2) and queueing of segmentation (level 3)
+    TARGET_SETUP = "target_setup"       # Target setup from point files (level 4)
 
 
 class StepStatus(Enum):
-    """Execution status for each step."""
+    """How a step ended (or that it is running)."""
     NOT_STARTED = "not_started"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
-    FAILED = "failed"
+    FAILED = "failed"                   # Raised an error
+    INTERRUPTED = "interrupted"         # Stopped by the user, or the run ended without reporting back (crash, closed SerialEM)
 
 
 class RunState:
-    """
-    Manages run state persistence for SPACEtomo grid processing.
+    """Record of the pipeline steps of one grid, saved as JSON in the grid directory.
 
-    Tracks which pipeline steps have been completed and their outcomes.
-    State is persisted to a JSON file in the grid directory so that:
-      - run.py can resume from the correct step after a crash
-      - external monitoring tools can read progress without access to the script
+    run.py resumes by repeating every step: each step skips what already exists in the navigator or
+    on disk (WG montage, IM maps, MM maps, targets files). The record does not decide what runs; it
+    tells the operator (and monitoring tools) where the previous run ended and why.
 
-    When map_dir is provided, partial output files are automatically cleaned up
-    before retrying a step that previously crashed (IN_PROGRESS) or failed.
+    Usage in run.py::
 
-    Usage::
+        run_state = RunState(CUR_DIR, grid_name)    # logs where a previous run ended
+        run_state.start(Step.WG_MAP)
+        ...
+        run_state.complete(Step.WG_MAP)
 
-        grid_state = RunState(CUR_DIR, grid_name, MAP_DIR)
+    main() calls RunState.stopActive(err) when the run raises, which records the open step as
+    FAILED or INTERRUPTED. A step left IN_PROGRESS by a run that could not record anything
+    (crash, SerialEM closed) is shown as INTERRUPTED the next time the grid is loaded.
 
-        # On resume: bootstrap state from files if state file is absent
-        grid_state.syncFromFiles()
-
-        # Check before each step — cleanup of partial files is automatic
-        if not grid_state.isCompleted(Step.WG_MAP):
-            grid_state.markInProgress(Step.WG_MAP)   # cleans partials if retrying
-            try:
-                collectWGMap(...)
-                grid_state.markCompleted(Step.WG_MAP)
-            except Exception as e:
-                grid_state.markFailed(Step.WG_MAP, str(e))
-                raise
+    Only the run that works on the grid creates a RunState (creating one rewrites steps still in
+    progress). Monitoring tools read the JSON file directly.
     """
 
     STATE_FILE = "SPACEtomo_run_state.json"
+    VERSION = 1
 
-    def __init__(self, grid_dir: Path, grid_name: str, map_dir: Optional[Path] = None):
+    _active = None                      # RunState with the open step (run.py handles one grid at a time)
+
+    def __init__(self, grid_dir, grid_name):
         self.grid_dir = Path(grid_dir)
         self.grid_name = grid_name
-        self.map_dir = Path(map_dir) if map_dir is not None else None
         self.state_file = self.grid_dir / self.STATE_FILE
-        self._state = self._loadState()
+        self.current = None             # Step started by this run and not yet ended
+        self.steps = self._load()
 
-    def _loadState(self) -> dict:
-        """Load persisted state from file, or create a fresh state."""
-        if self.state_file.exists():
+        # Steps still in progress were left by an earlier run that ended without recording it
+        left_open = [step for step in Step if self.steps[step]["status"] == StepStatus.IN_PROGRESS]
+        for step in left_open:
+            self.steps[step]["status"] = StepStatus.INTERRUPTED          # Keep the time the step started
+            self.steps[step]["note"] = "Run ended during this step without reporting back (crash or SerialEM closed)."
+        if left_open:
+            self._save()
+
+        self._logPrevious()
+
+    def _load(self):
+        """Reads the state file, tolerating missing or unknown entries; returns a fresh record if there is none."""
+
+        steps = {step: {"status": StepStatus.NOT_STARTED, "time": "", "note": ""} for step in Step}
+        if not self.state_file.exists():
+            return steps
+
+        try:
+            with open(self.state_file, "r") as f:
+                data = json.load(f)
+            saved_steps = data["steps"]
+            if not isinstance(saved_steps, dict):
+                raise ValueError("steps is not a dictionary")
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            log(f"WARNING: Run state file of grid [{self.grid_name}] could not be read ({err}). Starting a new record.")
+            return steps
+
+        for step in Step:
+            entry = saved_steps.get(step.value)
+            if isinstance(entry, str):          # Status only
+                entry = {"status": entry}
+            if not isinstance(entry, dict):
+                continue
             try:
-                with open(self.state_file, "r") as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, OSError):
-                log("WARNING: Run state file corrupted. Starting fresh.")
-        return self._newState()
+                status = StepStatus(entry.get("status"))
+            except ValueError:
+                continue
+            steps[step] = {"status": status, "time": str(entry.get("time", "")), "note": str(entry.get("note", ""))}
+        return steps
 
-    def _newState(self) -> dict:
-        """Create an empty state structure for all known steps."""
-        return {
+    def _save(self):
+        """Writes the state file via a temporary file, so readers never see a half-written file. Never raises."""
+
+        data = {
+            "version": self.VERSION,
             "grid_name": self.grid_name,
-            "steps": {step.value: StepStatus.NOT_STARTED.value for step in Step},
-            "timestamps": {},
-            "notes": {},
+            "updated": datetime.now().isoformat(timespec="seconds"),
+            "steps": {step.value: {"status": entry["status"].value, "time": entry["time"], "note": entry["note"]} for step, entry in self.steps.items()},
         }
+        tmp_file = self.state_file.with_name(self.state_file.name + ".tmp")
+        try:
+            with open(tmp_file, "w") as f:
+                json.dump(data, f, indent=2)
+            # On Windows, replacing fails while another process (e.g. a monitor) has the file open
+            for attempt in range(5):
+                try:
+                    tmp_file.replace(self.state_file)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.2)
+        except OSError as err:
+            log(f"WARNING: Run state of grid [{self.grid_name}] could not be saved: {err}")
 
-    def _saveState(self) -> None:
-        """Persist current state to the JSON file."""
-        self.grid_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.state_file, "w") as f:
-            json.dump(self._state, f, indent=2)
+    def _set(self, step, status, note="", save=True):
+        self.steps[step] = {"status": status, "time": datetime.now().isoformat(timespec="seconds"), "note": note}
+        if save:
+            self._save()
+
+    def _logPrevious(self):
+        """Logs where the previous run ended if its last step did not complete."""
+
+        recorded = [step for step in Step if self.steps[step]["time"]]
+        if not recorded:
+            return
+        last = max(recorded, key=lambda step: (self.steps[step]["time"], list(Step).index(step)))     # ISO times sort chronologically, later step wins ties
+        entry = self.steps[last]
+        if entry["status"] in (StepStatus.FAILED, StepStatus.INTERRUPTED):
+            log(f"NOTE: The previous run on grid [{self.grid_name}] ended in step [{last.value}] ({entry['status'].value}, {entry['time']}): {entry['note']}")
+            log(f"NOTE: Resuming. Navigator items and files from the previous run are reused.")
 
     # ------------------------------------------------------------------
-    # Status checks
+    # Status
     # ------------------------------------------------------------------
 
-    def getStatus(self, step: Step) -> StepStatus:
-        """Return the current status of a step."""
-        status_str = self._state["steps"].get(step.value, StepStatus.NOT_STARTED.value)
-        return StepStatus(status_str)
+    def getStatus(self, step):
+        """Returns the StepStatus of step."""
+        return self.steps[step]["status"]
 
-    def isCompleted(self, step: Step) -> bool:
-        """Return True if the step has been successfully completed."""
+    def getNote(self, step):
+        """Returns the note recorded with the last status of step."""
+        return self.steps[step]["note"]
+
+    def isCompleted(self, step):
+        """True if step ended successfully the last time it ran."""
         return self.getStatus(step) == StepStatus.COMPLETED
 
-    def isStarted(self, step: Step) -> bool:
-        """Return True if the step has been attempted (any state except NOT_STARTED)."""
-        return self.getStatus(step) != StepStatus.NOT_STARTED
-
     # ------------------------------------------------------------------
-    # Status updates
+    # Updates
     # ------------------------------------------------------------------
 
-    def setStatus(self, step: Step, status: StepStatus, note: str = "") -> None:
-        """Update the status of a step and persist to file."""
-        self._state["steps"][step.value] = status.value
-        if note:
-            self._state["notes"][step.value] = note
-        self._state["timestamps"][step.value] = datetime.now().isoformat()
-        self._saveState()
+    def start(self, step):
+        """Records that step is running."""
 
-    def markInProgress(self, step: Step) -> None:
-        """
-        Mark a step as currently executing.
+        if self.current is not None and self.current != step:
+            log(f"DEBUG: Run state step [{self.current.value}] was not ended before starting [{step.value}].")
+            self._set(self.current, StepStatus.INTERRUPTED, f"Not ended before step [{step.value}] started.", save=False)
+        self.current = step
+        RunState._active = self
+        self._set(step, StepStatus.IN_PROGRESS)
 
-        If the step was previously IN_PROGRESS (script crashed) or FAILED and
-        map_dir is set, partial output files are deleted first so that the step
-        can run cleanly without hitting "skip if file exists" guards in the
-        individual modules (saveImg, findLamellae, saveMap, etc.).
-        """
-        prev_status = self.getStatus(step)
-        if prev_status in (StepStatus.IN_PROGRESS, StepStatus.FAILED):
-            self.cleanupPartialFiles(step)
-        self.setStatus(step, StepStatus.IN_PROGRESS)
+    def complete(self, step, note=""):
+        """Records that step ended successfully."""
 
-    def markCompleted(self, step: Step, note: str = "") -> None:
-        """Mark a step as successfully completed."""
-        self.setStatus(step, StepStatus.COMPLETED, note)
+        self._set(step, StepStatus.COMPLETED, note)
+        if self.current == step:
+            self.current = None
+            if RunState._active is self:
+                RunState._active = None
 
-    def markFailed(self, step: Step, reason: str = "") -> None:
-        """Mark a step as failed, recording the reason."""
-        self.setStatus(step, StepStatus.FAILED, reason)
+    def stop(self, err):
+        """Records how the open step ended when the run raised err (no-op if no step is open)."""
 
-    # ------------------------------------------------------------------
-    # Partial file cleanup
-    # ------------------------------------------------------------------
-
-    def cleanupPartialFiles(self, step: Step) -> None:
-        """
-        Delete known partial output files for a step before retrying it.
-
-        Called automatically by markInProgress() when the step was previously
-        IN_PROGRESS (crash) or FAILED.  Requires map_dir to be set; logs a
-        warning and does nothing if it is not.
-
-        Background — several modules silently skip work when output files
-        already exist on disk::
-
-            buf.saveImg(overwrite=False)      -- skips PNG if file exists
-            mma.saveMap()                     -- skips PNG via extra guard
-            WGModel.findLamellae()            -- skips model if _boxes.json exists
-            prepareForAcquisition()           -- adds duplicate nav entries on retry
-
-        By deleting these files before re-running a step, all the "skip if
-        exists" guards behave correctly again.  Nav file entries cannot be
-        cleaned from Python here; those are managed by the per-ROI guards
-        already present in IMAlignment and MMMAcquisition.
-        """
-        if self.map_dir is None:
-            log(f"WARNING: map_dir not set on RunState — cannot clean up partial files for step {step.value}.")
+        if self.current is None:
             return
-
-        files: list[Path] = []
-
-        if step == Step.WG_MAP:
-            # PNG save (buf.saveImg) and lamella detection (WGModel.findLamellae)
-            # both skip if their output files exist.
-            files = [
-                self.map_dir / f"{self.grid_name}_wg.png",
-                self.map_dir / f"{self.grid_name}_wg.json",          # metadata saved alongside PNG
-                self.map_dir / f"{self.grid_name}_wg_boxes.json",
-            ]
-
-        elif step == Step.IM_ALIGN:
-            # IM images and box files cause skipping in saveImg / findLamellae.
-            # IM_alignment.json is overwritten anyway but clean it for consistency.
-            files = (
-                list(self.map_dir.glob(f"{self.grid_name}_*_IM_wg.png"))
-                + list(self.map_dir.glob(f"{self.grid_name}_*_IM_wg.json"))
-                + list(self.map_dir.glob(f"{self.grid_name}_*_IM_boxes.json"))
-                + [self.grid_dir / "IM_alignment.json"]
-            )
-
-        elif step == Step.MM_MAP:
-            # MM map PNGs/JSONs are named {grid_name}_{display_label}.png/.json —
-            # no "_wg" or "_IM" or "_boxes" in their names.
-            # WG and IM files are excluded by those substrings.
-            candidates = (
-                list(self.map_dir.glob(f"{self.grid_name}_*.png"))
-                + list(self.map_dir.glob(f"{self.grid_name}_*.json"))
-            )
-            files = [
-                f for f in candidates
-                if "_wg" not in f.stem and "_IM" not in f.stem and "_boxes" not in f.stem
-            ]
-
-        elif step == Step.TARGET_SETUP:
-            # Virtual crop MRC files are overwritten by writeMrc anyway, but
-            # cleaning them avoids orphaned nav entries from a partial previous run.
-            # nav entries themselves cannot be cleaned here.
-            files = list(self.grid_dir.glob("*_tgt_*_view.mrc"))
-
-        elif step == Step.ACQUISITION:
-            pass  # No output files to clean for this step
-
-        deleted = []
-        for f in files:
-            if isinstance(f, Path) and f.exists():
-                try:
-                    f.unlink()
-                    deleted.append(f.name)
-                except OSError as e:
-                    log(f"WARNING: Could not remove partial file {f.name}: {e}")
-
-        if deleted:
-            log(f"Removed {len(deleted)} partial file(s) before retrying {step.value}: {', '.join(deleted)}")
-
-    # ------------------------------------------------------------------
-    # Recovery
-    # ------------------------------------------------------------------
-
-    def reset(self, step: Optional[Step] = None) -> None:
-        """
-        Reset step state to NOT_STARTED for retry.
-
-        Does NOT delete partial output files — call cleanupPartialFiles() first
-        if you also want to clean the filesystem.
-
-        Args:
-            step: If given, reset only this step. Otherwise reset all steps.
-        """
-        if step:
-            self._state["steps"][step.value] = StepStatus.NOT_STARTED.value
-            self._state["notes"].pop(step.value, None)
-            self._state["timestamps"].pop(step.value, None)
+        # User STOP in SerialEM raises serialem.SEMexited (checked by name, so this module does not need serialem)
+        if isinstance(err, KeyboardInterrupt) or type(err).__name__ == "SEMexited":
+            status = StepStatus.INTERRUPTED
+            note = str(err) or type(err).__name__
+        elif isinstance(err, SystemExit):
+            # SPACEtomo calls sys.exit() after logging an ERROR
+            status = StepStatus.FAILED
+            note = "Run aborted after an ERROR (see log)." + (f" Exit code: {err.code}" if err.code not in (None, 0) else "")
         else:
-            self._state = self._newState()
-        self._saveState()
+            status = StepStatus.FAILED
+            note = f"{type(err).__name__}: {err}"
+        self._set(self.current, status, note)
+        self.current = None
+        if RunState._active is self:
+            RunState._active = None
 
-    def syncFromFiles(self) -> None:
-        """
-        Bootstrap step completion state from filesystem indicators.
+    @classmethod
+    def stopActive(cls, err):
+        """Records the open step of the active grid as ended by err."""
 
-        Uses file-based checks (map files, target files, IM images, etc.) to
-        mark steps as completed when the state file is absent or incomplete —
-        for example, when processing a grid that was run before state tracking
-        was introduced, or after a state file was deleted.
-
-        Only updates steps that are currently NOT_STARTED. Does not downgrade
-        steps that are already tracked as in_progress, completed, or failed.
-
-        Requires map_dir to be set; logs a warning and does nothing if it is not.
-        """
-        if self.map_dir is None:
-            log("WARNING: map_dir not set on RunState — cannot sync state from files.")
-            return
-
-        from SPACEtomo.modules import utils
-
-        checks = [
-            (Step.WG_MAP,       utils.hasWGMap),
-            (Step.IM_ALIGN,     utils.hasIMAlign),
-            (Step.MM_MAP,       utils.hasMMMap),
-            (Step.TARGET_SETUP, utils.hasTargetSetup),
-        ]
-        for step, check_func in checks:
-            if not self.isStarted(step) and check_func(self.grid_dir, self.map_dir, self.grid_name):
-                log(f"Recovering state: marking {step.value} as completed based on existing files.")
-                self.markCompleted(step, "Recovered from filesystem")
+        if cls._active is not None:
+            cls._active.stop(err)
 
     # ------------------------------------------------------------------
     # Diagnostics
     # ------------------------------------------------------------------
 
-    def summary(self) -> str:
-        """Return a human-readable summary of all step statuses."""
-        lines = [f"Run state for [{self.grid_name}]:"]
+    def summary(self):
+        """Returns a human-readable summary of all steps."""
+
+        lines = [f"Run state of grid [{self.grid_name}]:"]
         for step in Step:
-            status = self.getStatus(step)
-            note = self._state["notes"].get(step.value, "")
-            timestamp = self._state["timestamps"].get(step.value, "")
-            note_str = f" - {note}" if note else ""
-            time_str = f" ({timestamp})" if timestamp else ""
-            lines.append(f"  {step.value:15s}: {status.value:12s}{note_str}{time_str}")
+            entry = self.steps[step]
+            time_str = f" ({entry['time']})" if entry["time"] else ""
+            note_str = f" - {entry['note']}" if entry["note"] else ""
+            lines.append(f"  {step.value:15s}: {entry['status'].value:12s}{time_str}{note_str}")
         return "\n".join(lines)

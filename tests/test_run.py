@@ -39,7 +39,9 @@ def _run_spacetomo(session_dir: Path, automation_level: int, capsys, manual_sele
     with pytest.raises(sem.SEMexited, match="Normal exit"):
         run_module.main()
     # Error exits raise the same exception, so make sure the run actually completed
-    assert "SPACEtomo run completed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "SPACEtomo run completed" in out
+    return out
 
 
 # --- Ground truth of the synthetic grid (written by the simulated microscope) ---
@@ -54,6 +56,12 @@ def _ground_truth(grid_dir):
 
 def _distance_to_lamellae(point, truth):
     return min(np.linalg.norm(np.array(point) - lamella["center"]) for lamella in truth["lamellae"])
+
+
+def _step_status(grid_dir):
+    """Status of each step in the run state file of the grid."""
+    saved = json.loads((grid_dir / "SPACEtomo_run_state.json").read_text())
+    return {step: entry["status"] for step, entry in saved["steps"].items()}
 
 
 def _nav_polygons(grid_dir, prefix):
@@ -88,6 +96,8 @@ def test_run_level1(session_dir, capsys):
     pp_centers = _nav_polygons(grid_dir, "PP")
     assert pp_centers, "No lamellae detected"
     assert all(_distance_to_lamellae(center, truth) < 3 for center in pp_centers), f"PP polygons {pp_centers} not at lamellae {truth['lamellae']}"
+
+    assert _step_status(grid_dir) == {"wg_map": "completed", "im_align": "not_started", "mm_map": "not_started", "target_setup": "not_started"}
 
 
 @pytest.mark.slow
@@ -162,6 +172,8 @@ def test_run_level4(session_dir, capsys):
     tgt_params = list(grid_dir.glob("tgt_params.json"))
     assert len(tgt_params) > 0, "No tgt_params.json created"
 
+    assert set(_step_status(grid_dir).values()) == {"completed"}
+
     # Targets (stage coords in the MM map frame) cover target classes of the true grid in their Record field of view
     from SPACEtomo.modules.dummy.specimen import CATS
     truth, specimen = _ground_truth(grid_dir)
@@ -177,3 +189,50 @@ def test_run_level4(session_dir, capsys):
             _, seg = specimen.render(world, (256, 256), fov_nm / 256, detail=True, seg=True)
             # Half the selection threshold (0.095), allowing for the residual map offset of up to ~2 µm
             assert np.isin(seg, target_classes).mean() > 0.05, f"Target {point} ({tgt_file.name}) does not cover target classes"
+
+
+@pytest.mark.slow
+def test_run_level2_resumes_after_stop_during_mm_maps(session_dir, capsys, monkeypatch):
+    """User STOP during the second MM montage is recorded in the run state; the next run collects the missing maps only."""
+    import serialem as sem
+    from SPACEtomo.modules.scope import Microscope
+    from SPACEtomo.modules.dummy.sim import sim
+    from SPACEtomo.modules.dummy.specimen import Specimen
+
+    # Grid with several lamellae, so the stop comes after the first MM map
+    specimen = sim.getSpecimen()
+    if len(specimen.lamellae) < 3:
+        sim.specimen = Specimen(seed=specimen.seed, n_lamellae=3, offsets=specimen.offsets)
+
+    collect = Microscope.collectPolygonMontage
+    calls = []
+
+    def stop_at_second_montage(self, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise sem.SEMexited("User STOP")
+        return collect(self, *args, **kwargs)
+
+    monkeypatch.setattr(Microscope, "collectPolygonMontage", stop_at_second_montage)
+    grid_dir = session_dir / "G01"
+    make_settings(session_dir / "SPACEtomo_settings.ini", session_dir, automation_level=2)
+    shutil.copy(session_dir / "SPACEtomo_settings.ini", grid_dir / "SPACEtomo_settings.ini")
+    import SPACEtomo.run as run_module
+    importlib.reload(run_module)
+    run_module.SES_DIR = session_dir
+    with pytest.raises(sem.SEMexited, match="User STOP"):
+        run_module.main()
+    assert len(calls) == 2, "grid needs at least two ROIs for this test"
+    assert _step_status(grid_dir) == {"wg_map": "completed", "im_align": "completed", "mm_map": "interrupted", "target_setup": "not_started"}
+    capsys.readouterr()
+
+    # Next run: reports where the previous one ended and collects only the remaining maps
+    monkeypatch.setattr(Microscope, "collectPolygonMontage", collect)
+    out = _run_spacetomo(session_dir, automation_level=2, capsys=capsys)
+    assert "ended in step [mm_map] (interrupted" in out
+    assert _step_status(grid_dir) == {"wg_map": "completed", "im_align": "completed", "mm_map": "completed", "target_setup": "not_started"}
+
+    truth, _ = _ground_truth(grid_dir)
+    names = [mm_map["name"] for mm_map in truth["maps"]]
+    assert len(names) == len(set(names)), f"MM maps collected twice: {names}"
+    assert len(names) == len(_nav_polygons(grid_dir, "FP")), "not every ROI got an MM map"

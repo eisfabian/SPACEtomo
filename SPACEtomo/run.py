@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2023/05/31
 # Revision:     v1.4
-# Last Change:  2026/11/24: missing model error names the Python environment, external processing without local MM model (#10)
+# Last Change:  2026/12/15: added run state record per grid (SPACEtomo_run_state.json)
+#               2026/11/24: missing model error names the Python environment, external processing without local MM model (#10)
 #               2026/11/19: no targets file when target setup failed
 #               2026/11/14: fixed realignment of reloaded grid without IM maps
 #               2026/11/08: DUMMY mode runs the real classes with the simulated microscope
@@ -90,6 +91,7 @@ from SPACEtomo.modules.mod_wg import WGModel, Boxes
 from SPACEtomo.modules.ima import IMAlignment, realignReloadedGrid
 from SPACEtomo.modules.mma import MMMAcquisition
 from SPACEtomo.modules.tgt import PACEArea
+from SPACEtomo.modules.state import RunState, Step
 import SPACEtomo.modules.utils as utils
 import SPACEtomo.modules.utils_sem as usem
 
@@ -110,6 +112,16 @@ SES_DIR = usem.getSessionDir()
 ###
 
 def main():
+    """Runs SPACEtomo and records in the run state of the current grid how the open step ended if the run raises."""
+
+    try:
+        runSPACEtomo()
+    except BaseException as err:
+        # Includes SEMexited from a user STOP; the normal exit at the end happens with no step open
+        RunState.stopActive(err)
+        raise
+
+def runSPACEtomo():
     # Read settings file
     settings = utils.loadSettings(SES_DIR / "SPACEtomo_settings.ini")
     if not settings["lamella"]:
@@ -165,11 +177,15 @@ def main():
         utils.saveSettings(MAP_DIR / "SPACEtomo_settings.ini", settings)
         utils.saveSettings(CUR_DIR / "SPACEtomo_settings.ini", settings)
 
+        # Record of the pipeline steps (logs where a previous run ended)
+        run_state = RunState(CUR_DIR, grid_name)
+
     ########################################
     ############ STEP 1: WG map ############
     ########################################
 
         if settings["automation_level"] >= 1:
+            run_state.start(Step.WG_MAP)
 
             # Load model
             WG_model = WGModel(MAP_DIR, EXTERNAL_RUN)  # load a custom model
@@ -247,7 +263,10 @@ def main():
                     log(f"DEBUG: Virtual map dimenstions: {virt_map.shape}")
                     utils.writeMrc(virt_map_file, virt_map, wg_map.pix_size)
 
+            run_state.complete(Step.WG_MAP, note=f"{len(roi_boxes.boxes)} ROIs")
+
             if settings["automation_level"] >= 2:
+                run_state.start(Step.IM_ALIGN)
                 # Check if intermediate mag step was done (if there are as many images as preliminary points and final points)
                 log(f"DEBUG: Test if IM has to be done:\nIM pngs: {len(list(MAP_DIR.glob(grid_name + '_IM*_wg.png')))}\nPP entries: {len(roi_PP_ids)}\nFP entries: {len(roi_FP_ids)}\n\n")
                 alignment = IMAlignment(CUR_DIR, MAP_DIR, microscope, nav, imaging_params, label_prefix="PP", final_prefix="FP", WG_model=WG_model if settings["lamella"] else None)
@@ -255,6 +274,7 @@ def main():
                 alignment.saveAlignment()
 
                 roi_nav_ids = nav.searchByEntry("label", "FP", partial=True)     # Final position (FP)
+                run_state.complete(Step.IM_ALIGN, note=f"{len(roi_nav_ids)} ROIs")
 
                 if not roi_nav_ids:
                     log(f"WARNING: No regions of interest found on grid [{grid_name}]. If regions are visually identifiable, please check your settings or continue manually.")
@@ -267,6 +287,7 @@ def main():
     #########################################
 
         if settings["automation_level"] >= 2:
+            run_state.start(Step.MM_MAP)
 
             # Load model
             MM_model = space_ext.MMModel(info_dir=MAP_DIR if EXTERNAL_RUN else None)
@@ -342,6 +363,7 @@ def main():
                 # Open tgt selection GUI if manual_selection is selected and maps are not external (and only after first map finished collection)
                 if settings["automation_level"] >= 4 and i == 0 and settings["manual_selection"] and not EXTERNAL_RUN:
                     utils.guiProcess("targets", MAP_DIR, auto_close=True)
+            run_state.complete(Step.MM_MAP, note=f"{len(MM_map_ids)} maps")
             log("##### Completed collection of MM maps! [Level 2] #####")
 
     ##############################################
@@ -350,6 +372,9 @@ def main():
 
         total_targets = 0
         if settings["automation_level"] >= 4:
+            run_state.start(Step.TARGET_SETUP)
+            tgt_note = ""
+
             # Make sure at least the first target selection is ready for setup
             nav.pull()
             map_file = Path(nav.items[MM_map_ids[0]].note)
@@ -399,6 +424,7 @@ def main():
                                             )
                     else:
                         log("Target setup for remaining MM maps postponed until predictions are available.")
+                        tgt_note = f", {len(MM_map_ids) - m} maps left to the post action"
                         break           # rely on SPACEtomo_postAction script to setup more targets between PACEtomo runs
 
 
@@ -440,6 +466,7 @@ def main():
                     total_targets += target_num
 
             log(f"NOTE: Total targets selected: {total_targets}")
+            run_state.complete(Step.TARGET_SETUP, note=f"{total_targets} targets" + tgt_note)
             log("##### Completed target selection step! [Level 4] #####")
 
     # Check if any maps are marked for reacquisition

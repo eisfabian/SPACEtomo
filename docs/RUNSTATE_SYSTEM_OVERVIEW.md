@@ -1,222 +1,72 @@
-# SPACEtomo RunState System
+# SPACEtomo run state
 
-## Purpose
+`run.py` keeps a record of its pipeline steps for each grid in `<grid dir>/SPACEtomo_run_state.json`. It shows where a run stopped and why, both to the operator (in the log of the next run) and to monitoring tools that read the file.
 
-Centralized step-tracking for `run.py` that enables:
-- **Recovery**: Resume from the correct step after a crash or error
-- **Monitoring**: Read `SPACEtomo_run_state.json` from any tool to check progress
-- **Debugging**: See which step failed and why
+## How resuming works
 
----
+A rerun of `run.py` repeats every step. Each step skips the work that already exists:
 
-## Components
-
-### `modules/state.py`
-
-**`Step` enum** — pipeline steps in execution order:
-```
-Step.WG_MAP        automation_level >= 1
-Step.IM_ALIGN      automation_level >= 2
-Step.MM_MAP        automation_level >= 2
-Step.TARGET_SETUP  automation_level >= 4
-Step.ACQUISITION   automation_level >= 5
-```
-
-**`StepStatus` enum**:
-```
-NOT_STARTED   never attempted
-IN_PROGRESS   running (or script crashed mid-step)
-COMPLETED     successfully finished
-FAILED        exception was caught and recorded
-```
-
-**`RunState`** — one instance per grid:
-```python
-# Pass map_dir to enable automatic cleanup of partial files on retry
-grid_state = RunState(CUR_DIR, grid_name, MAP_DIR)
-
-# Sync state from existing files (for grids processed before state tracking,
-# or after a state file was deleted)
-grid_state.syncFromFiles()
-
-# Checking
-grid_state.isCompleted(Step.WG_MAP)   # True / False
-grid_state.isStarted(Step.MM_MAP)     # True if any status except NOT_STARTED
-grid_state.getStatus(Step.IM_ALIGN)   # returns StepStatus
-
-# Updating — markInProgress auto-cleans partial files if retrying a crashed step
-grid_state.markInProgress(Step.WG_MAP)
-grid_state.markCompleted(Step.WG_MAP)
-grid_state.markFailed(Step.WG_MAP, reason)
-
-# Recovery
-grid_state.reset()               # reset all steps to NOT_STARTED
-grid_state.reset(Step.MM_MAP)    # reset one step
-
-# Diagnostics
-log(grid_state.summary())
-```
-
-### `modules/state_helpers.py`
-
-Utilities for cleaner integration into `run.py`:
-
-| Utility | Description |
+| Step | Skipped on rerun when … |
 |---|---|
-| `@trackStep(step)` | Decorator: skip if completed, mark in_progress/completed/failed automatically |
-| `stepContext(grid_state, step)` | Context manager: same as trackStep but for code blocks |
-| `StepGuard(grid_state, step)` | One-shot status snapshot with `.shouldExecute()`, `.shouldRetry()`, `.isCompleted()` |
-| `ensureStepCompleted(grid_state, step, func)` | Run a lambda only if step is not yet done |
+| `wg_map` | WG montage exists in the navigator (grid is realigned if it was reloaded); `_wg.png` and `_wg_boxes.json` exist; `_wg_inspected.txt` exists; PP polygons exist |
+| `im_align` | PP items are already IM maps and FP polygons exist (per ROI) |
+| `mm_map` | the MM map of an ROI exists in the navigator (an aborted montage file without a navigator item is deleted and collected again); `_reacquire.json` triggers recollection |
+| `target_setup` | a `_tgts.txt` file exists for the map |
 
----
+The run state does **not** decide what runs. Skipping a step based on the record alone does not work in `run.py`: later steps need what earlier steps set up in memory (navigator, models, ROI and map IDs, grid realignment after a reload). It also never deletes files. Partial results are handled by the checks above, and operator edits (`_wg_boxes.json`, `_points*.json`, `_inspected.txt`) must survive a restart.
 
-## State File
+## Steps and statuses
 
-Each grid writes `SPACEtomo_run_state.json` in its grid directory:
+| Step | Started when | Completed when |
+|---|---|---|
+| `wg_map` | level ≥ 1 | ROI polygons and virtual IM reference maps exist (after inspection, if selected) |
+| `im_align` | level ≥ 2 | IM alignment is saved (also when no ROI was found; the note gives the count) |
+| `mm_map` | level ≥ 2 | all MM montages are collected and queued for segmentation (level 3) |
+| `target_setup` | level ≥ 4 | target files are written; the note says if maps were left to the post action (level 5) |
+
+Acquisition (level 5) runs in Acquire at Items after `run.py` ends and is not tracked here.
+
+| Status | Meaning |
+|---|---|
+| `not_started` | never ran on this grid |
+| `in_progress` | running now |
+| `completed` | ended normally |
+| `failed` | raised an error, or aborted with `sys.exit()` after logging an ERROR; the note has the exception |
+| `interrupted` | user STOP in SerialEM (`SEMexited`), or the run ended without reporting back (crash, SerialEM closed). A step still `in_progress` when the grid is loaded again is changed to `interrupted`. |
+
+Steps above the current automation level keep their status from earlier runs.
+
+## State file
 
 ```json
 {
-  "grid_name": "grid_01",
+  "version": 1,
+  "grid_name": "G01",
+  "updated": "2026-12-15T10:22:11",
   "steps": {
-    "wg_map":       "completed",
-    "im_align":     "completed",
-    "mm_map":       "in_progress",
-    "target_setup": "not_started",
-    "acquisition":  "not_started"
-  },
-  "timestamps": {
-    "wg_map":    "2026-03-06T10:12:34.123456",
-    "im_align":  "2026-03-06T10:15:00.234567",
-    "mm_map":    "2026-03-06T10:22:11.345678"
-  },
-  "notes": {
-    "mm_map": "collectMap failed: stage timeout"
+    "wg_map":       {"status": "completed",   "time": "2026-12-15T10:12:34", "note": "4 ROIs"},
+    "im_align":     {"status": "completed",   "time": "2026-12-15T10:15:00", "note": "4 ROIs"},
+    "mm_map":       {"status": "interrupted", "time": "2026-12-15T10:16:02", "note": "User STOP"},
+    "target_setup": {"status": "not_started", "time": "", "note": ""}
   }
 }
 ```
 
-`IN_PROGRESS` at startup means the script was interrupted mid-step (crash). The helpers automatically retry these on the next run.
+`time` is when the step got its current status. For `interrupted` steps found at load, it stays the time the step started. The file is written through a temporary file and replaced, so readers never see half a file. If saving fails (for example, a reader keeps the file open on Windows), the run logs a warning and continues.
 
----
+## Usage (`modules/state.py`)
 
-## Automatic Cleanup of Partial Files
-
-Several modules in SPACEtomo silently skip work when output files already exist:
-
-| Module | Guard | Affected step |
-|---|---|---|
-| `buf.saveImg(overwrite=False)` | skips PNG save if file exists | WG, IM, MM maps |
-| `mma.saveMap()` | outer `if not png.exists():` guard | MM_MAP |
-| `WGModel.findLamellae()` | skips model if `_boxes.json` exists | WG_MAP, IM_ALIGN |
-| `tgt.prepareForAcquisition()` | no guard → duplicate nav entries on retry | TARGET_SETUP |
-
-When `markInProgress()` is called for a step that was previously `IN_PROGRESS`
-(crash) or `FAILED`, `RunState` automatically deletes that step's known partial
-outputs before the step executes again.  This ensures all "skip if exists"
-guards are bypassed correctly.
-
-**Per-step cleanup table:**
-
-| Step | Files deleted |
-|---|---|
-| WG_MAP | `{grid_name}_wg.png`, `_wg.json`, `_wg_boxes.json` in MAP_DIR |
-| IM_ALIGN | `{grid_name}_*_IM_wg.png`, `_IM_wg.json`, `_IM_boxes.json` in MAP_DIR; `IM_alignment.json` in CUR_DIR |
-| MM_MAP | `{grid_name}_*.png` and `_*.json` in MAP_DIR that have no `_wg`, `_IM`, or `_boxes` in their name (MM map PNGs + metadata) |
-| TARGET_SETUP | `*_tgt_*_view.mrc` in CUR_DIR (virtual crop files) |
-| ACQUISITION | nothing |
-
-Nav file entries cannot be cleaned from Python. Those are handled by the
-per-ROI guards already present in `IMAlignment.checkNecessity()` and
-`MMMAcquisition.collectMap()`.
-
----
-
-## Integration Pattern for run.py
-
-### Minimal (phase 1)
 ```python
 from SPACEtomo.modules.state import RunState, Step
 
-# Once per grid, after MAP_DIR is known
-grid_state = RunState(CUR_DIR, grid_name, MAP_DIR)
-grid_state.syncFromFiles()   # bootstrap if no state file exists
-
-# Around each step — markInProgress cleans partial files automatically on retry
-if not grid_state.isCompleted(Step.WG_MAP):
-    grid_state.markInProgress(Step.WG_MAP)
-    try:
-        collectWGMap(...)
-        grid_state.markCompleted(Step.WG_MAP)
-    except Exception as e:
-        grid_state.markFailed(Step.WG_MAP, str(e))
-        raise
+run_state = RunState(CUR_DIR, grid_name)      # logs where the previous run ended, if it did not complete
+run_state.start(Step.WG_MAP)
+...
+run_state.complete(Step.WG_MAP, note="4 ROIs")
 ```
 
-### With context manager (phase 2)
-```python
-from SPACEtomo.modules.state_helpers import stepContext
+`run.main()` wraps the pipeline and calls `RunState.stopActive(err)` when it raises, which marks the open step `failed` or `interrupted`. The normal `Exit()` at the end of a run happens with no step open and changes nothing.
 
-with stepContext(grid_state, Step.WG_MAP) as skipped:
-    if not skipped:
-        collectWGMap(...)
-        # automatically marked completed on exit
-```
+Helpers: `getStatus(step)`, `getNote(step)`, `isCompleted(step)`, `summary()`.
 
-### With decorator (phase 3)
-```python
-from SPACEtomo.modules.state_helpers import trackStep
-
-@trackStep(Step.WG_MAP)
-def collectWGMap(grid_state: RunState, microscope, imaging_params, WG_model):
-    # grid_state MUST be the first argument
-    return microscope.collectFullMontage(imaging_params, WG_model)
-```
-
----
-
-## File-Based Sync (`syncFromFiles`)
-
-When the state file does not exist (first use, or deleted), `syncFromFiles()` uses
-these file indicators to bootstrap completed steps without nav file access.
-Requires `map_dir` to be set (passed to the constructor or assigned afterward).
-
-| Step | File indicator (in `utils.py`) |
-|---|---|
-| WG_MAP | `{grid_name}_wg.png` in MAP_DIR |
-| IM_ALIGN | `{grid_name}_IM*_wg.png` in MAP_DIR |
-| MM_MAP | `*.mrc` in CUR_DIR or MAP_DIR |
-| TARGET_SETUP | `*_tgts.txt` in CUR_DIR |
-| ACQUISITION | not detectable from files |
-
-Only NOT_STARTED steps are updated — already-tracked steps are never downgraded.
-
----
-
-## Recovery Scenarios
-
-### Script crashes during MM map collection
-```
-State file shows: mm_map = in_progress
-
-Next run:
-  wg_map, im_align  → isCompleted() = True, skipped
-  mm_map            → IN_PROGRESS treated as crash
-                       markInProgress() cleans partial PNGs/JSONs in MAP_DIR
-                       mma.collectMap() re-collects any incomplete montages
-                       mma.saveMap() saves fresh PNGs
-```
-
-### Retry a single failed step manually
-```python
-grid_state.cleanupPartialFiles(Step.TARGET_SETUP)  # clean files first if needed
-grid_state.reset(Step.TARGET_SETUP)                # reset state
-# next run re-executes target setup, skips all prior steps
-```
-
-### ensureStepCompleted retry rules
-| Current status | retry_on_failure=False | retry_on_failure=True |
-|---|---|---|
-| NOT_STARTED | executes | executes |
-| IN_PROGRESS (crashed) | retried | retried |
-| FAILED | skipped | retried |
-| COMPLETED | skipped | skipped |
+Only the run working on the grid creates a `RunState`: creating one changes steps still `in_progress` to `interrupted`. Monitoring tools should read the JSON file directly.
