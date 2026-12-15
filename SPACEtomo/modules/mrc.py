@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2025/04/13
 # Revision:     v1.3
-# Last Change:  2025/04/22: finished first draft
+# Last Change:  2026/12/15: added lazy loading and in-place sorting (low memory)
+#               2025/04/22: finished first draft
 #               2025/04/16: implemented stitching
 #               2025/04/15: implemented extended header
 #               2025/04/13: started implementation
@@ -28,8 +29,8 @@ from SPACEtomo.modules.utils import log, castString, convertToTaggedString
 class MRC:
     """Class for handling MRC files."""
     
-    def __init__(self, file_path, new=False):
-        """Initialize MRC object."""
+    def __init__(self, file_path, new=False, lazy=False):
+        """Initialize MRC object. If lazy, only header, extended header and mdoc are read (no image data)."""
     
         self.file_path = Path(file_path)
         self.data = None
@@ -42,6 +43,7 @@ class MRC:
         self.map_type = None
         self.pix_size = None
         self.binning = 1
+        self.lazy = lazy
 
         if not new:
             self.readMrc()
@@ -52,10 +54,12 @@ class MRC:
         """Read MRC file."""
 
         log(f"DEBUG: Reading mrc file...")
-        with mrcfile.open(self.file_path, mode='r', permissive=True) as mrc:
-            self.data = mrc.data
+        # Lazy mode memory-maps the file and keeps only metadata
+        opener = mrcfile.mmap if self.lazy else mrcfile.open
+        with opener(self.file_path, mode='r', permissive=True) as mrc:
+            self.data = None if self.lazy else mrc.data
             self.pix_size = mrc.voxel_size.x / 10
-            self.header = mrc.header
+            self.header = mrc.header.copy() if self.lazy else mrc.header
             self.header_labels = mrc.get_labels()
 
             if mrc.is_single_image():
@@ -66,6 +70,9 @@ class MRC:
                 self.map_type = "3D"
             elif mrc.is_volume_stack():
                 self.map_type = "3D_stack"
+
+        if self.lazy:
+            return
 
         log(f"DEBUG: Image min/max/mean/dtype: {np.min(self.data)}, {np.max(self.data)}, {np.mean(self.data)}, {self.data.dtype}")
 
@@ -115,8 +122,8 @@ class MRC:
             self.extended_header = section_data
         
         elif "FEI" in format:
-            with mrcfile.open(self.file_path, "rb") as mrc_file:
-                self.extended_header = mrc_file.extended_header # numpy, indexed_extended_header can give part of extended header that was indexed
+            with mrcfile.mmap(self.file_path, mode="r", permissive=True) as mrc_file:
+                self.extended_header = mrc_file.extended_header.copy() # numpy, indexed_extended_header can give part of extended header that was indexed
 
         else:
             log(f"WARNING: MRC extended header format not recognized: {format}")
@@ -337,7 +344,7 @@ class MRC:
 
         log(f"DEBUG: Image min/max/mean/dtype: {np.min(self.data)}, {np.max(self.data)}, {np.mean(self.data)}, {self.data.dtype}")
 
-        if self.extended_header:
+        if self.extended_header is not None and len(self.extended_header):
             self.writeExtendedHeader(file_path=file_path)
 
         if self.mdoc["items"]:
@@ -372,7 +379,7 @@ class MRC:
 
         log(f"DEBUG: Image min/max/mean/dtype: {np.min(self.data)}, {np.max(self.data)}, {np.mean(self.data)}, {self.data.dtype}")
 
-        if self.extended_header:
+        if self.extended_header is not None and len(self.extended_header):
             self.writeExtendedHeader()
 
         if self.mdoc["items"]:
@@ -508,32 +515,119 @@ class MRC:
             log(f"WARNING: Binning not implemented for {self.map_type}.")
 
 
-    def sortStack(self, key=None):
-        """Sort stack by key."""
+    def getSortOrder(self, key):
+        """Returns indices that sort the stack by mdoc item key (stable), or None if not possible."""
 
-        if "stack" in self.map_type and self.mdoc["items"]:
+        if "stack" not in self.map_type or not self.mdoc["items"]:
+            log(f"WARNING: Sorting not implemented for {self.map_type}.")
+            return None
 
-            # Make list of item values
-            values = [item[key] for item in self.mdoc["items"]]
-            log(f"DEBUG: Values before sorting: {values}")
+        # Make list of item values
+        values = [item[key] for item in self.mdoc["items"]]
+        log(f"DEBUG: Values before sorting: {values}")
 
-            # Get extended header data
-            if not self.extended_header:
-                self.readExtendedHeader()
+        # Get extended header data
+        if self.extended_header is None:
+            self.readExtendedHeader()
+        if self.extended_header is not None:
             log(f"DEBUG: MRC header sections: {len(self.extended_header)}")
 
-            # Sort by values
-            zipped_sections = sorted(zip(values, self.mdoc["items"], self.data, self.extended_header), key=lambda x: x[0])
-            values, self.mdoc["items"], data, self.extended_header = zip(*zipped_sections)
-            self.data = np.array(data)
-
-            # Add label
-            self.header_labels.append(f"SPACEtomo: Sorted by {key}")
-
-            log(f"DEBUG: Values after sorting: {values}")
-        
+        # All per-section lists must match the number of sections, otherwise sorting would drop or misplace sections
+        n_sections = int(self.header.nz)
+        if isinstance(self.extended_header, np.ndarray):
+            # FEI extended header is read as raw bytes, records start with magic number and record size (int32 each)
+            record_size = int.from_bytes(self.extended_header[4:8].tobytes(), "little") if self.extended_header.size >= 8 else 0
+            ext_sections = n_sections if record_size > 0 and self.extended_header.size >= n_sections * record_size else "unknown record size"
         else:
-            log(f"WARNING: Sorting not implemented for {self.map_type}.")
+            ext_sections = len(self.extended_header) if self.extended_header is not None else n_sections
+        if len(values) != n_sections or ext_sections != n_sections:
+            log(f"ERROR: Number of sections ({n_sections}), mdoc items ({len(values)}) and extended header sections ({ext_sections}) do not match. Cannot sort!")
+            return None
+
+        return sorted(range(len(values)), key=lambda i: values[i])
+
+    def reorderMetadata(self, order, key):
+        """Reorders mdoc items, extended header and labels according to order."""
+
+        self.mdoc["items"] = [self.mdoc["items"][i] for i in order]
+        if self.extended_header is not None:
+            if isinstance(self.extended_header, np.ndarray):
+                # Permute raw FEI records (header may be allocated for more sections than written)
+                record_size = int.from_bytes(self.extended_header[4:8].tobytes(), "little")
+                used = len(order) * record_size
+                ext = self.extended_header.copy()
+                ext[:used] = self.extended_header[:used].reshape(len(order), record_size)[order].reshape(-1)
+                self.extended_header = ext
+            else:
+                self.extended_header = [self.extended_header[i] for i in order]
+
+        self.header_labels.append(f"SPACEtomo: Sorted by {key}")
+        log(f"DEBUG: Values after sorting: {[item[key] for item in self.mdoc['items']]}")
+
+    def sortStack(self, key=None):
+        """Sort stack by key (in memory, use sortStackInPlace for large stacks)."""
+
+        order = self.getSortOrder(key)
+        if order is None:
+            return
+
+        self.data = self.data[order]
+        self.reorderMetadata(order, key)
+
+    def sortStackInPlace(self, key=None):
+        """Sort stack file by key by permuting sections in a memory-mapped file (needs a few sections of memory only). Requires lazy MRC object."""
+
+        order = self.getSortOrder(key)
+        if order is None:
+            return False
+
+        self.reorderMetadata(order, key)
+
+        # Header statistics do not change by permuting sections, so there is no need to update them
+        with mrcfile.mmap(self.file_path, mode='r+', permissive=True) as mrc:
+            data = mrc.data
+            done = [False] * len(order)
+            for start in range(len(order)):
+                if done[start] or order[start] == start:
+                    done[start] = True
+                    continue
+                # Follow permutation cycle with buffer of one section
+                buffer = data[start].copy()
+                pos = start
+                while order[pos] != start:
+                    data[pos] = data[order[pos]]
+                    done[pos] = True
+                    pos = order[pos]
+                data[pos] = buffer
+                done[pos] = True
+            data.flush()
+
+            # Add labels
+            for l, label in enumerate(self.header_labels):
+                if "mrcfile" in label or l < mrc.header.nlabl:
+                    continue
+                if mrc.header.nlabl >= 10:
+                    log(f"WARNING: MRC header labels are full. Cannot add all labels!")
+                    break
+                mrc.add_label(label)
+
+            # FEI extended header is written by mrcfile (SERI header is written below)
+            if isinstance(self.extended_header, np.ndarray):
+                mrc.extended_header[...] = self.extended_header
+
+        # SERI extended header: permute raw records instead of re-encoding them (re-encoding rounds values and drops reserved fields)
+        if isinstance(self.extended_header, list):
+            with open(self.file_path, "r+b") as mrc_file:
+                mrc_file.seek(128)
+                bytes_per_section = struct.unpack("h", mrc_file.read(2))[0]
+                mrc_file.seek(1024)
+                raw = mrc_file.read(bytes_per_section * len(order))
+                records = [raw[i * bytes_per_section: (i + 1) * bytes_per_section] for i in range(len(order))]
+                mrc_file.seek(1024)
+                mrc_file.write(b"".join(records[i] for i in order))
+
+        self.writeMdoc()
+        return True
 
     def stitch(self):
         """Stitch stack."""
