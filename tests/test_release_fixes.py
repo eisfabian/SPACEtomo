@@ -337,7 +337,10 @@ def test_torch_cap_only_below_python_314(python_version, package, capped, first_
     """K3 computers need torch<2.9, but Python 3.14 has no torch<2.9 wheels: an unconditional cap made pip fall back to SPACEtomo 1.3.0."""
     from packaging.requirements import Requirement
 
-    reqs = [Requirement(r) for r in _pyproject()["project"]["optional-dependencies"][extra]]
+    extras = _pyproject()["project"]["optional-dependencies"]
+    if extra not in extras:
+        pytest.skip(f"no {extra} extra")        # ti extra is left out until the training interface is reviewed (T-51)
+    reqs = [Requirement(r) for r in extras[extra]]
     env = {"python_version": python_version, "python_full_version": python_version + ".0", "extra": extra}
     active = [r for r in reqs if r.name == package and (r.marker is None or r.marker.evaluate(env))]
     if not active and not any(r.name == package for r in reqs):
@@ -357,3 +360,38 @@ def test_setup_py_predict_matches_pyproject():
     torch_reqs = lambda reqs: sorted(r.replace(" ", "") for r in reqs if r.startswith("torch"))
 
     assert torch_reqs(extras["predict"]) == torch_reqs(_pyproject()["project"]["optional-dependencies"]["predict"])
+
+
+# --- pyproject must only point to files in the repository (T-3) ---
+
+def _tracked_files():
+    import shutil
+    import subprocess
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    result = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.skip("not a git checkout")
+    return set(result.stdout.splitlines())
+
+
+def test_pyproject_references_only_tracked_files():
+    """Entry points and package data pointed to untracked files (napari TI), so builds from a clean checkout were broken."""
+    import fnmatch
+
+    tracked = _tracked_files()
+    project = _pyproject()["project"]
+
+    # Console scripts and other entry points: module (or package) of each target must be tracked
+    targets = list(project.get("scripts", {}).items())
+    for group in project.get("entry-points", {}).values():
+        targets += list(group.items())
+    for name, target in targets:
+        module = target.split(":")[0].replace(".", "/")
+        assert module + ".py" in tracked or module + "/__init__.py" in tracked, f"entry point {name} -> {target} is not tracked"
+
+    # Package data globs must match tracked files
+    for package, patterns in _pyproject()["tool"]["setuptools"]["package-data"].items():
+        for pattern in patterns:
+            full = f"{package}/{pattern}"
+            assert fnmatch.filter(tracked, full), f"package data {full} matches no tracked file"
