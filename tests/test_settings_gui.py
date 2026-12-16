@@ -214,6 +214,110 @@ def test_session_dir_changed_in_run_mode(headless, tmp_path):
     assert (tmp_path / "ses" / setgui.START_RUN_FILE).read_text() == str(new_dir)
 
 
+# Usability (T-53)
+
+def test_missing_settings_are_listed(headless, tmp_path):
+    gui = headless(tmp_path / "ses", SCOPE_STATES)
+    gui.configureAvailableTabs()
+    issues = value(gui.menu_run, "summary_issues")
+    assert "No grid selected." in issues and "(WG)" in issues and "(IM)" in issues and "(MM)" in issues
+    assert dpg.is_item_shown(gui.menu_run.all_elements["summary_issues"])
+
+    fill_required(gui)
+    gui.configureAvailableTabs()
+    assert gui.getRunIssues() == []
+    assert not dpg.is_item_shown(gui.menu_run.all_elements["summary_issues"])
+
+
+def test_imaging_state_conflicts(headless, tmp_path):
+    """run.py aborts on WG and IM states with the same magnification; duplicate MM states make no sense."""
+
+    states = SCOPE_STATES + [(5, "WG copy", -1, 1, 5, 500.0)]
+    gui = headless(tmp_path / "ses", states)
+    fill_required(gui)
+    select(gui.menu3, "set_is_im", "WG copy")
+    assert any("same magnification" in issue for issue in gui.getRunIssues())
+
+    select(gui.menu3, "set_is_im", "IM")
+    gui.showMMCombo(None, None, None)
+    select(gui.menu3, "set_is_mm1", "MM Record")
+    assert any("more than once" in issue for issue in gui.getRunIssues())
+
+
+def test_unknown_target_classes_and_script_numbers(headless, tmp_path):
+    gui = headless(tmp_path / "ses", SCOPE_STATES)
+    gui.model = SimpleNamespace(categories={"mitos": 1, "black": 2, "white": 3})
+    fill_required(gui)
+    dpg.set_value(gui.menu_target.all_elements["target_list"], "mitos, nucleus")
+    dpg.set_value(gui.menu_target.all_elements["avoid_list"], "black, white")
+    assert any("nucleus" in issue for issue in gui.getRunIssues())
+    dpg.set_value(gui.menu_target.all_elements["target_list"], "lamella")
+    assert gui.getRunIssues() == []
+    dpg.set_value(gui.menu_target.all_elements["target_list"], "")
+    assert any("No target classes" in issue for issue in gui.getRunIssues())   # TgtParams uses target_list[0]
+
+    dpg.set_value(gui.menu_target.all_elements["target_list"], "mitos")
+    dpg.set_value(gui.menu1.all_elements["set_level"], 5)
+    dpg.set_value(gui.menu1.all_elements["set_script_2"], value(gui.menu1, "set_script_1"))
+    assert any("Script numbers" in issue for issue in gui.getRunIssues())
+
+
+def test_session_dir_checks(headless, tmp_path):
+    gui = headless(tmp_path / "ses", SCOPE_STATES, run_mode=False)
+    fill_required(gui)
+    def status():
+        issues = gui.getRunIssues()                              # checks the session dir
+        return value(gui.menu1, "session_dir_status"), issues
+
+    dpg.set_value(gui.menu1.all_elements["session_dir_path"], str(tmp_path / "missing" / "new"))
+    text, issues = status()
+    assert "cannot be created" in text and issues
+
+    dpg.set_value(gui.menu1.all_elements["session_dir_path"], str(tmp_path / "new"))
+    text, issues = status()
+    assert "will be created" in text and issues == []
+    assert gui.saveSettings()
+    assert (tmp_path / "new" / "SPACEtomo_settings.ini").exists()
+
+    grid_dir = tmp_path / "G01"
+    grid_dir.mkdir()
+    (grid_dir / "G01.nav").write_text("")
+    dpg.set_value(gui.menu1.all_elements["session_dir_path"], str(grid_dir))
+    text, issues = status()
+    assert "grid folder" in text and issues == []
+
+
+def test_settings_forced_without_lamellae(headless, tmp_path):
+    """run.py forces WG inspection and manual target selection without lamellae."""
+
+    gui = headless(tmp_path / "ses", SCOPE_STATES)
+    for tag, menu in (("set_inspect_grid", gui.menu2), ("set_select_tgt", gui.menu3)):
+        dpg.set_value(menu.all_elements[tag], False)
+    dpg.set_value(gui.menu1.all_elements["set_lamella"], False)
+    gui.isLamella(None, False, None)
+    for tag, menu in (("set_inspect_grid", gui.menu2), ("set_select_tgt", gui.menu3), ("set_inspect_tgt", gui.menu3)):
+        assert value(menu, tag) and not dpg.is_item_enabled(menu.all_elements[tag]), tag
+
+    gui.changeLevel(None, 1, None)                              # level 1 unchecks grid inspection otherwise
+    assert value(gui.menu2, "set_inspect_grid")
+    assert value(gui.menu1, "set_level_desc") == setgui.LEVEL_DESCRIPTIONS[1]
+
+    gui.updateSettings({"lamella": True})
+    assert dpg.is_item_enabled(gui.menu2.all_elements["set_inspect_grid"])
+    assert dpg.is_item_enabled(gui.menu3.all_elements["set_select_tgt"])
+
+
+def test_labels_show_grid_names_and_low_dose_areas(headless, tmp_path):
+    gui = headless(tmp_path / "ses", SCOPE_STATES + [(5, "No cam", -1, 0, 7, None)], autoloader={"1": "MyLongGridName123", "2": "G02"})
+    labels = [dpg.get_item_label(gui.menu1.all_elements[f"set_grid_{i}"]) for i in (1, 2, 3)]
+    assert labels[0].startswith("1 : MyLongGrid") and "G02" in labels[1] and labels[2].strip() == "3"
+
+    label = setgui.SettingsGUI.imagingStateLabel
+    assert label(SCOPE_STATES[0]) == "1: MM Record (Low Dose Record, 0.2 nm/px)"
+    assert label(SCOPE_STATES[1]) == "2: WG (500 nm/px)"
+    assert label((5, "No cam", -1, 0, 7, None)) == "5: No cam (camera not available)"
+
+
 # Launcher script run from SerialEM (against the mock)
 
 @pytest.fixture
@@ -257,6 +361,8 @@ def settings_gui_process(headless, monkeypatch, action, returncode=0, new_sessio
             settings_gui.startRun(None, None, None)
         elif action == "save":
             settings_gui.saveSettings()
+        elif action == "cancel":
+            settings_gui.cancelRun(None, None, None)
         return returncode
     return gui
 
@@ -286,7 +392,7 @@ def test_launcher_switches_serialem_to_session_dir_from_gui(launcher, headless, 
     assert not (ses_dir / setgui.START_RUN_FILE).exists()
 
 
-@pytest.mark.parametrize("action, returncode", [(None, 0), (None, 1), ("save", 0), ("save", 1)])
+@pytest.mark.parametrize("action, returncode", [(None, 0), (None, 1), ("save", 0), ("save", 1), ("cancel", 0)])
 def test_launcher_aborts_without_start_run(launcher, headless, monkeypatch, action, returncode):
     """GUI crashed or closed without Start Run (also after saving, or with a marker left from before): the run must not start."""
 

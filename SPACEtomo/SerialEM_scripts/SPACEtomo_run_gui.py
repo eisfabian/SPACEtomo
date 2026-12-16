@@ -59,7 +59,7 @@ if not start_run_file.exists():
     if gui_process.returncode != 0:
         utils.log(f"ERROR: The settings GUI closed with an error (exit code {gui_process.returncode})! Aborting run.")
     else:
-        utils.log(f"ERROR: The settings GUI was closed without starting the run! Aborting run.")
+        utils.log("NOTE: The settings GUI was closed without starting the run. Run aborted.")
     sem.Exit()
 chosen_dir = Path(start_run_file.read_text().strip())             # Session dir the settings were saved to
 start_run_file.unlink()

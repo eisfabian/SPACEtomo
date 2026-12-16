@@ -6,7 +6,7 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/05/31
 # Revision:     v1.4
-# Last Change:  2026/12/16: fixed settings saved outside session dir, inverted lamella classes, crashes loading imaging states, only first MM state saved; grid on stage selectable, session dir changeable in run mode
+# Last Change:  2026/12/16: fixed settings saved outside session dir, inverted lamella classes, crashes loading imaging states, only first MM state saved; grid on stage selectable, session dir changeable in run mode; missing settings listed, cancel, more checks, clearer labels
 #               2026/11/30: deferred GUI actions cleared on close
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing, no crash without model (#10)
 #               2026/01/31: finished GUI rework
@@ -76,6 +76,17 @@ DEFAULT_SETTINGS_FILE = Path(__file__).parent.parent.parent / "config/default_se
 
 MM_STATE_COMBOS = 4             # Number of MM imaging state combo boxes (set_is_mm0 to set_is_mm3)
 
+LEVEL_DESCRIPTIONS = {
+    1: "Collect whole grid maps and detect lamellae.",
+    2: "+ Collect medium mag maps of each lamella/region.",
+    3: "+ Segment medium mag maps (for automated target selection).",
+    4: "+ Set up targets (manually or from segmentation).",
+    5: "+ Collect tilt series with PACEtomo.",
+}
+
+# Imaging state types reported by ImagingStateProperties (0-5: Low Dose areas, -1/-2: no Low Dose)
+LOW_DOSE_AREAS = {0: "View", 1: "Focus", 2: "Trial", 3: "Record", 4: "Search", 5: "Record (Mont-Map)"}
+
 START_RUN_FILE = "SPACEtomo_start_run.txt"      # Written to session dir from SerialEM by Start Run in run mode, contains chosen session dir (read by SPACEtomo_run_gui.py)
 
 class SettingsGUI:
@@ -143,6 +154,8 @@ class SettingsGUI:
         else:
             self.menu1.lockRows(["row_scripts"])
 
+        dpg.set_value(self.menu1.all_elements["set_level_desc"], LEVEL_DESCRIPTIONS.get(int(level), ""))
+        self.applyForcedSettings()
 
     def isLamella(self, sender, app_data, user_data):
         """Callback for lamella checkbox, shows or hides lamella settings."""
@@ -151,6 +164,19 @@ class SettingsGUI:
             self.menu_lamella.show()
         else:
             self.menu_lamella.hide()
+        self.applyForcedSettings()
+
+    def applyForcedSettings(self):
+        """Shows settings that run.py overrides as checked and disabled (without lamellae: WG inspection and manual target selection)."""
+
+        lamella = dpg.get_value(self.menu1.all_elements["set_lamella"])
+        for tag, menu in (("set_inspect_grid", self.menu2), ("set_select_tgt", self.menu3)):
+            if lamella:
+                dpg.configure_item(menu.all_elements[tag], enabled=True)
+            else:
+                dpg.configure_item(menu.all_elements[tag], default_value=True, enabled=False)
+        if not lamella:
+            self.manualSelection(None, True, None)
 
     def manualSelection(self, sender, app_data, user_data):
         """Callback for manual selection checkbox, shows or hides target settings."""
@@ -287,6 +313,7 @@ class SettingsGUI:
             self.manualSelection(None, settings["manual_selection"], None)
         if "MM_wait_for_inspection" in settings:
             dpg.set_value(self.menu3.all_elements["set_inspect_tgt"], settings["MM_wait_for_inspection"])
+        self.applyForcedSettings()
 
         # Update target list and avoid list
         if "target_list" in settings:
@@ -324,9 +351,16 @@ class SettingsGUI:
         """Combo box label of an imaging state (index, name, low_dose, camera, mag_index, pixel_size) from SerialEM."""
 
         index, name, low_dose, camera, mag_index, pixel_size = state
-        return f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})"
+        details = []
+        if int(low_dose) in LOW_DOSE_AREAS:
+            details.append(f"Low Dose {LOW_DOSE_AREAS[int(low_dose)]}")
+        if pixel_size is None:
+            details.append("camera not available")              # usem.getImagingStates: camera 0
+        else:
+            details.append(f"{pixel_size:.4g} nm/px" if pixel_size > 0 else "pixel size unknown")
+        return f"{int(index)}: {name} ({', '.join(details)})"
 
-    def findImagingState(self, state):
+    def findImagingState(self, state, warn=True):
         """Finds an imaging state from SerialEM by number or name as saved in the settings."""
 
         state = str(state).strip()
@@ -335,7 +369,8 @@ class SettingsGUI:
         for imaging_state in self.imaging_states:
             if state in (str(int(imaging_state[0])), str(imaging_state[1])):
                 return imaging_state
-        log(f"WARNING: Imaging state [{state}] from the settings is not available in SerialEM. Please select it again!")
+        if warn:
+            log(f"WARNING: Imaging state [{state}] from the settings is not available in SerialEM. Please select it again!")
         return None
 
     def getImagingStateValue(self, element):
@@ -387,6 +422,9 @@ class SettingsGUI:
         """Collects all settings and saves them to a file. Returns True if successful."""
 
         settings_dir = self.getSettingsDir()
+        if not settings_dir.exists() and settings_dir.parent.is_dir():
+            settings_dir.mkdir()
+            log(f"NOTE: Created session directory [{settings_dir}]")
         if not settings_dir.is_dir():
             log(f"ERROR: Session directory [{settings_dir}] does not exist! Settings were not saved.")
             InfoBoxManager.push(InfoBox("ERROR", f"Session directory [{settings_dir}] does not exist! Settings were not saved."))
@@ -428,6 +466,12 @@ class SettingsGUI:
         utils.saveSettings(DEFAULT_SETTINGS_FILE, settings)
         return True
 
+    def cancelRun(self, sender, app_data, user_data):
+        """Closes the GUI without starting the run."""
+
+        log("NOTE: Settings GUI closed without starting the run.")
+        dpg.stop_dearpygui()
+
     def startRun(self, sender, app_data, user_data):
         """Starts the SPACEtomo run with the current settings."""
 
@@ -461,13 +505,10 @@ class SettingsGUI:
     def applyClassSelection(self, sender, app_data, user_data):
         """Applies checked classes to target list."""
 
-        # Check for user data
-        if user_data:
-            menu, element = user_data
-
-        # Set target_list as default
-        if not element:
-            element = self.menu_right.all_elements["target_list"]
+        # Menu and text input are set as user data by openClassSelection
+        if not user_data:
+            return
+        menu, element = user_data
 
         # Get selected classes from checkboxes
         selected_cats = self.getClassSelection(menu)
@@ -564,39 +605,111 @@ class SettingsGUI:
         dpg.configure_item(self.menu_run.all_elements["summary_inspection_value"], default_value=f"{'Yes' if dpg.get_value(self.menu2.all_elements['set_inspect_grid']) else 'No'} | {'Yes' if dpg.get_value(self.menu3.all_elements['set_inspect_tgt']) else 'No'}")
         dpg.configure_item(self.menu_run.all_elements["summary_targeting_value"], default_value=f"{'Manual' if dpg.get_value(self.menu3.all_elements['set_select_tgt']) else 'Auto'}")
 
+    def checkSessionDir(self):
+        """Checks the session directory entered (only when it changed) and shows its status below the input. Returns error or None."""
+
+        session_dir = dpg.get_value(self.menu1.all_elements["session_dir_path"]).strip()
+        if session_dir == self.checked_session_dir[0]:
+            return self.checked_session_dir[1]
+
+        error, status, color = None, "", gui.COLORS["subtle"]
+        if not session_dir:
+            error = "No session folder selected."
+        else:
+            path = Path(session_dir)
+            try:
+                if path.is_dir():
+                    if list(path.glob("*.nav")) or (path / "SPACE_maps").exists():
+                        status = "This looks like a grid folder! A new folder for each grid will be created inside."
+                        color = gui.COLORS["geo"]
+                elif path.parent.is_dir():
+                    status = "Folder does not exist yet and will be created."
+                else:
+                    error = f"Session folder [{path}] cannot be created (parent folder does not exist)."
+            except OSError as err:
+                error = f"Session folder [{path}] is not accessible: {err}"
+        if error:
+            status, color = error, gui.COLORS["error"]
+        dpg.set_value(self.menu1.all_elements["session_dir_status"], status)
+        dpg.configure_item(self.menu1.all_elements["session_dir_status"], color=color, show=bool(status))
+
+        self.checked_session_dir = (session_dir, error)
+        return error
+
+    def getRunIssues(self):
+        """Returns list of problems that prevent the run from starting (checks what run.py needs for the automation level)."""
+
+        issues = []
+        automation_level = int(dpg.get_value(self.menu1.all_elements["set_level"]))
+
+        # Session
+        session_error = self.checkSessionDir()
+        if session_error:
+            issues.append(session_error)
+        if not self.getGridList():
+            issues.append("No grid selected.")
+
+        # Imaging states (run.py needs the WG state from level 1 and the IM and MM states from level 2)
+        wg_state = self.getImagingStateValue(self.menu2.all_elements["set_is_wg"])
+        if not wg_state:
+            issues.append("No imaging state for whole grid maps (WG).")
+        if automation_level >= 2:
+            im_state = self.getImagingStateValue(self.menu3.all_elements["set_is_im"])
+            mm_states = self.getMMStates()
+            if not im_state:
+                issues.append("No imaging state for intermediate mag (IM).")
+            elif wg_state:
+                # usem.checkImagingStates aborts if non-Low Dose states have the same magnification
+                if self.imaging_states:
+                    wg, im = self.findImagingState(wg_state, warn=False), self.findImagingState(im_state, warn=False)
+                    same_mag = wg and im and int(wg[4]) == int(im[4])
+                else:
+                    same_mag = wg_state == im_state
+                if same_mag:
+                    issues.append("WG and IM imaging states have the same magnification.")
+            if not mm_states:
+                issues.append("No Low Dose imaging state for medium mag maps (MM).")
+            elif len(set(mm_states)) < len(mm_states):
+                issues.append("The same MM imaging state is selected more than once.")
+
+            # TgtParams exits the run if a class is unknown to the segmentation model
+            target_list = [cat.strip() for cat in dpg.get_value(self.menu_target.all_elements["target_list"]).split(",") if cat.strip()]
+            avoid_list = [cat.strip() for cat in dpg.get_value(self.menu_target.all_elements["avoid_list"]).split(",") if cat.strip()]
+            if not target_list:
+                issues.append("No target classes (Target Selection tab).")
+            if self.model.categories:
+                unknown = [cat for cat in target_list + avoid_list if cat not in self.model.categories and cat != "lamella"]
+                if unknown:
+                    issues.append(f"Classes unknown to the segmentation model: {', '.join(unknown)} (Target Selection tab).")
+
+        # Scripts for PACEtomo acquisition
+        if automation_level >= 5:
+            script_numbers = [dpg.get_value(self.menu1.all_elements[f"set_script_{i}"]) for i in range(1, 4)]
+            if not all(script_numbers):
+                issues.append("Missing script numbers.")
+            elif len(set(script_numbers)) < len(script_numbers):
+                issues.append("Script numbers must be different.")
+
+        return issues
+
     def checkRunReady(self):
         """Checks if all required settings are set to enable the start run button."""
 
-        automation_level = int(dpg.get_value(self.menu1.all_elements["set_level"]))
-
-        # Check required settings based on level (run.py needs the WG state from level 1 and the IM and MM states from level 2)
-        if automation_level >= 1:
-            if not dpg.get_value(self.menu1.all_elements["session_dir_path"]):
-                return False
-            if not self.getGridList():
-                return False
-            if not dpg.get_value(self.menu2.all_elements["set_is_wg"]):
-                return False
-        if automation_level >= 2:
-            if not dpg.get_value(self.menu3.all_elements["set_is_im"]):
-                return False
-            if not self.getMMStates():
-                return False
-        if automation_level >= 4:
-            if not dpg.get_value(self.menu3.all_elements["set_select_tgt"]):
-                if not dpg.get_value(self.menu_target.all_elements["target_list"]):
-                    return False
-        if automation_level >= 5:
-            if not dpg.get_value(self.menu1.all_elements["set_script_1"]) or not dpg.get_value(self.menu1.all_elements["set_script_2"]) or not dpg.get_value(self.menu1.all_elements["set_script_3"]):
-                return False
-        return True
+        return not self.getRunIssues()
 
     def configureAvailableTabs(self):
         """Configures the available tabs and start run button based on whether all required settings are set."""
 
         max_tab = self.checkLockedTabs()
 
-        if self.checkRunReady():
+        issues = self.getRunIssues()
+        dpg.set_value(self.menu_run.all_elements["summary_issues"], "\n".join(f"- {issue}" for issue in issues))
+        if issues:
+            self.menu_run.showElements(["summary_issues"])
+        else:
+            self.menu_run.hideElements(["summary_issues"])
+
+        if not issues:
             if self.current_tab == max_tab:
                 self.menu_run.showElements(["start_run_primary"])
                 self.menu_run.hideElements(["start_run", "start_run_disabled"])
@@ -650,6 +763,7 @@ class SettingsGUI:
                 self.imaging_states = [tuple(s) for s in json.load(f)]
 
         self.current_tab = 1                        # Current selected tab
+        self.checked_session_dir = (None, None)     # Last checked session dir input and error
 
         # One-time calls
         self.loaded_defaults = False                # Needed to load defaults only once
@@ -704,7 +818,7 @@ class SettingsGUI:
             with dpg.viewport_menu_bar():
                 with dpg.menu(label="Settings"):
                     dpg.add_menu_item(label="Load from File", callback=lambda: dpg.show_item("nav_settings_file"))
-                    dpg.add_menu_item(label="Save as File", callback=self.saveSettings)
+                    dpg.add_menu_item(label="Save to Session Folder", callback=self.saveSettings)
                     dpg.add_menu_item(label="Reset to Defaults", callback=lambda: self.updateSettings(DEFAULT_SETTINGS))
             dpg.add_spacer(height=10)
 
@@ -750,21 +864,26 @@ class SettingsGUI:
                                 if self.run_mode:
                                     # Session directory from SerialEM (SPACEtomo_run_gui.py switches SerialEM to another directory chosen here)
                                     dpg.set_value(self.menu1.all_elements["session_dir_path"], str(self.session_dir))
+                                self.menu1.newRow(tag="row_session_status", horizontal=False, locked=False)
+                                self.menu1.addText(tag="session_dir_status", value="", color=gui.COLORS["subtle"], show=False)
 
 
                                 # Load settings file
 
 
                                 # Automation level
-                                self.menu1.newRow(tag="row_header2", horizontal=False, locked=False)
+                                self.menu1.newRow(tag="row_level", horizontal=False, locked=False)
                                 self.menu1.addImageText(tag="set_header2", texture=gui.makeIconFromImg("settings"), text="Automation Level", color=gui.COLORS["heading"], tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
                                 self.menu1.addSlider(tag="set_level", label="Automation level", value=4, value_range=[1, 5], width=200, callback=self.changeLevel, tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
+                                self.menu1.addText(tag="set_level_desc", value=LEVEL_DESCRIPTIONS[4], color=gui.COLORS["subtle"])
 
                                 # Grid list
                                 self.menu1.addImageText(tag="set_header3", texture=gui.makeIconFromImg("layers"), text="Grids", color=gui.COLORS["heading"], tooltip="Select which grids to image.")
 
-                                self.menu1.newRow(tag="row_grid", horizontal=True, locked=False)
+                                grids_per_row = 3 if self.autoloader else 6     # Fewer per row to show grid names
                                 for i in range(12):
+                                    if i % grids_per_row == 0:
+                                        self.menu1.newRow(tag=f"row_grid{i}", horizontal=True, locked=False)
                                     if self.stage_grid is not None:
                                         enabled = False
                                         tooltip = "No autoloader cassette detected."
@@ -778,16 +897,18 @@ class SettingsGUI:
                                     else:
                                         enabled = True
                                         tooltip = f"Grid {i + 1} in autoloader (if available)."
-                                    self.menu1.addCheckbox(tag=f"set_grid_{i + 1}", label=f"{str(i + 1).ljust(2)}", value=False, callback=None, tooltip=tooltip, enabled=enabled)
-                                    if i == 5:
-                                        self.menu1.newRow(tag="row_grid2", horizontal=True, locked=False)
+                                    label = str(i + 1).ljust(2)
+                                    if i + 1 in self.autoloader:
+                                        name = str(self.autoloader[i + 1])
+                                        label += ": " + (name if len(name) <= 14 else name[:11] + "...")
+                                    self.menu1.addCheckbox(tag=f"set_grid_{i + 1}", label=label.ljust(18) if self.autoloader else label, value=False, callback=None, tooltip=tooltip, enabled=enabled)
                                 if self.stage_grid is not None:
                                     self.menu1.newRow(tag="row_grid_stage", horizontal=True, locked=False)
                                     self.menu1.addCheckbox(tag="set_grid_stage", label=f"Grid on stage [{self.stage_grid}]", value=True, callback=None, tooltip="No autoloader cassette was detected. Only the grid currently on the stage can be imaged.")
 
                                 self.menu1.newRow(tag="row_header4", horizontal=False, locked=False)
                                 self.menu1.addImageText(tag="set_header4", texture=gui.makeIconFromImg("grid"), text="Grid type", color=gui.COLORS["heading"], tooltip="Select if the grids contain FIB-milled lamellae or not.")
-                                self.menu1.addCheckbox(tag="set_lamella", label="Grid contains FIB-milled lamellae", value=True, callback=self.isLamella, tooltip="Enables automated lamella detection.")
+                                self.menu1.addCheckbox(tag="set_lamella", label="Grid contains FIB-milled lamellae", value=True, callback=self.isLamella, tooltip="Enables automated lamella detection.\nWithout lamellae, the whole grid map is always inspected and targets are selected manually.")
 
 
                                 self.menu1.newRow(tag="row_scripts", horizontal=False, locked=True)
@@ -956,7 +1077,7 @@ class SettingsGUI:
 
                     self.menu_run.newRow(tag="summary_grids", horizontal=True, separator=False, locked=False)
                     self.menu_run.addText(tag="summary_grids", value="Grid(s):        ", color=gui.COLORS["subtle"])
-                    self.menu_run.addText(tag="summary_grids_value", value=", ".join([str(i + 1) for i in range(12) if dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"])]))
+                    self.menu_run.addText(tag="summary_grids_value", value=", ".join([str(grid) for grid in self.getGridList()]))
 
                     self.menu_run.newRow(tag="summary_lamellae", horizontal=True, separator=False, locked=False)
                     self.menu_run.addText(tag="summary_lamellae", value="Lamellae:       ", color=gui.COLORS["subtle"])
@@ -977,10 +1098,14 @@ class SettingsGUI:
                     self.menu_run.addText(tag="summary_targeting", value="Targeting:      ", color=gui.COLORS["subtle"])
                     self.menu_run.addText(tag="summary_targeting_value", value=f"{'Manual' if dpg.get_value(self.menu3.all_elements['set_select_tgt']) else 'Auto'}")
 
+                    self.menu_run.newRow(tag="summary_missing", separator=False, locked=False)
+                    self.menu_run.addText(tag="summary_issues", value="", color=gui.COLORS["error"], wrap=260, show=False)
+
                     self.menu_run.newRow(tag="summary_button", separator=False, locked=False)
                     self.menu_run.addImageTextButton(tag="start_run", texture=gui.makeIconFromImg("rocket"), text="Start Run", callback=self.startRun, tooltip="Start the SPACEtomo run with the current settings.", show=False)
                     self.menu_run.addImageTextButton(primary=True, tag="start_run_primary", texture=gui.makeIconFromImg("rocket", "#252525"), text="Start Run", callback=self.startRun, tooltip="Start the SPACEtomo run with the current settings.", show=False)
-                    self.menu_run.addImageTextButton(disabled=True, tag="start_run_disabled", texture=gui.makeIconFromImg("rocket", "#555555"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run. (There are still missing settings!)", show=True)
+                    self.menu_run.addImageTextButton(disabled=True, tag="start_run_disabled", texture=gui.makeIconFromImg("rocket", "#555555"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run. (Please check the missing settings above!)", show=True)
+                    self.menu_run.addButton(tag="cancel_run", label="Cancel", callback=self.cancelRun, tooltip="Close without starting the run.", show=self.run_mode)
 
 
             # Show logo
