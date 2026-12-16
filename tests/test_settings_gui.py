@@ -313,8 +313,8 @@ def test_labels_show_grid_names_and_low_dose_areas(headless, tmp_path):
     assert labels[0].startswith("1 : MyLongGrid") and "G02" in labels[1] and labels[2].strip() == "3"
 
     label = setgui.SettingsGUI.imagingStateLabel
-    assert label(SCOPE_STATES[0]) == "1: MM Record (Low Dose Record, 0.2 nm/px)"
-    assert label(SCOPE_STATES[1]) == "2: WG (500 nm/px)"
+    assert label(SCOPE_STATES[0]) == "1: MM Record (Low Dose Record, 2 Å/px at bin 1)"
+    assert label(SCOPE_STATES[1]) == "2: WG (5000 Å/px at bin 1)"
     assert label((5, "No cam", -1, 0, 7, None)) == "5: No cam (camera not available)"
 
 

@@ -357,7 +357,8 @@ class SettingsGUI:
         if pixel_size is None:
             details.append("camera not available")              # usem.getImagingStates: camera 0
         else:
-            details.append(f"{pixel_size:.4g} nm/px" if pixel_size > 0 else "pixel size unknown")
+            # CameraProperties reports the pixel size [nm] of the camera at binning 1 (binning of the state is not known)
+            details.append(f"{pixel_size * 10:.4g} Å/px at bin 1" if pixel_size > 0 else "pixel size unknown")
         return f"{int(index)}: {name} ({', '.join(details)})"
 
     def findImagingState(self, state, warn=True):
