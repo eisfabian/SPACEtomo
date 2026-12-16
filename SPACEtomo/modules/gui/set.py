@@ -6,7 +6,7 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/05/31
 # Revision:     v1.4
-# Last Change:  2026/12/16: fixed settings saved outside session dir, inverted lamella classes, crashes loading imaging states, only first MM state saved
+# Last Change:  2026/12/16: fixed settings saved outside session dir, inverted lamella classes, crashes loading imaging states, only first MM state saved; grid on stage selectable, session dir changeable in run mode
 #               2026/11/30: deferred GUI actions cleared on close
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing, no crash without model (#10)
 #               2026/01/31: finished GUI rework
@@ -76,7 +76,7 @@ DEFAULT_SETTINGS_FILE = Path(__file__).parent.parent.parent / "config/default_se
 
 MM_STATE_COMBOS = 4             # Number of MM imaging state combo boxes (set_is_mm0 to set_is_mm3)
 
-START_RUN_FILE = "SPACEtomo_start_run.txt"      # Written to session dir by Start Run in run mode (checked by SPACEtomo_run_gui.py)
+START_RUN_FILE = "SPACEtomo_start_run.txt"      # Written to session dir from SerialEM by Start Run in run mode, contains chosen session dir (read by SPACEtomo_run_gui.py)
 
 class SettingsGUI:
 
@@ -238,7 +238,10 @@ class SettingsGUI:
         # Update grid list checkboxes
         if "grid_list" in settings:
             for i in range(12):
-                dpg.set_value(self.menu1.all_elements[f"set_grid_{i + 1}"], i + 1 in settings["grid_list"])
+                checkbox = self.menu1.all_elements[f"set_grid_{i + 1}"]
+                dpg.set_value(checkbox, i + 1 in settings["grid_list"] and dpg.is_item_enabled(checkbox))     # Not for slots unavailable in the autoloader
+            if self.stage_grid is not None:
+                dpg.set_value(self.menu1.all_elements["set_grid_stage"], "stage" in settings["grid_list"])
 
         # Update lamella checkbox and settings (checked classes are kept, all others are excluded)
         if "lamella" in settings:
@@ -361,15 +364,23 @@ class SettingsGUI:
         else:
             self.menu3.hideElements(["set_is_mm_add"])
 
+    def getGridList(self):
+        """Returns list of selected autoloader slots or ["stage"] for the grid on the stage without autoloader cassette."""
+
+        grid_list = [i + 1 for i in range(12) if dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"])]
+        if self.stage_grid is not None and dpg.get_value(self.menu1.all_elements["set_grid_stage"]):
+            grid_list.append("stage")
+        return grid_list
+
     def getSettingsDir(self):
         """Returns directory to save settings file to."""
 
-        # In run mode, run.py reads the settings from the session directory chosen in SerialEM
-        if self.run_mode:
-            return self.session_dir
         session_dir = dpg.get_value(self.menu1.all_elements["session_dir_path"]).strip()
         if session_dir:
             return Path(session_dir)
+        # In run mode, run.py reads the settings from the session directory in SerialEM
+        if self.run_mode:
+            return self.session_dir
         return utils.getCurDir()
 
     def saveSettings(self):
@@ -384,7 +395,7 @@ class SettingsGUI:
         # Collect settings
         settings = {
             "automation_level": dpg.get_value(self.menu1.all_elements["set_level"]),
-            "grid_list": [i + 1 for i in range(12) if dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"])],
+            "grid_list": self.getGridList(),
             "lamella": dpg.get_value(self.menu1.all_elements["set_lamella"]),
             "exclude_lamella_classes": [cls for cls in config.WG_model_categories if not dpg.get_value(self.menu_lamella.all_elements[f"set_exclude_{cls}"])],     # Checked classes are kept
             "WG_distance_threshold": dpg.get_value(self.menu_lamella.all_elements["set_lam_distance"]),
@@ -422,8 +433,9 @@ class SettingsGUI:
 
         if self.saveSettings():
             if self.run_mode:
-                # Tells SPACEtomo_run_gui.py that the run was started (not only saved), even if the GUI crashes while closing
-                (self.session_dir / START_RUN_FILE).write_text(time.strftime('%d.%m.%Y %H:%M:%S', time.localtime()))
+                # Tells SPACEtomo_run_gui.py that the run was started (not only saved), even if the GUI crashes while closing,
+                # and in which session directory the settings were saved (written to the session dir SerialEM passed to the GUI)
+                (self.session_dir / START_RUN_FILE).write_text(str(self.getSettingsDir()))
             dpg.stop_dearpygui()  # Stop the GUI to run the main script
 
     def openClassSelection(self, sender, app_data, user_data):
@@ -502,7 +514,7 @@ class SettingsGUI:
         # Unlock tabs based on level
         if automation_level >= 1 \
         and dpg.get_value(self.menu1.all_elements["session_dir_path"]) \
-        and any([dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"]) for i in range(12)]):
+        and self.getGridList():
             dpg.configure_item("tab_2", enabled=True)
             self.menu_tab1_options.hideElements(["continue_disabled"])
             self.menu_tab1_options.showElements(["continue"])
@@ -543,7 +555,7 @@ class SettingsGUI:
         """Updates the summary text with current settings."""
 
         dpg.configure_item(self.menu_run.all_elements["summary_level_value"], default_value=dpg.get_value(self.menu1.all_elements["set_level"]))
-        dpg.configure_item(self.menu_run.all_elements["summary_grids_value"], default_value=(", ".join([str(i + 1) for i in range(12) if dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"])]) or "-"))
+        dpg.configure_item(self.menu_run.all_elements["summary_grids_value"], default_value=(", ".join([str(grid) for grid in self.getGridList()]) or "-"))
         dpg.configure_item(self.menu_run.all_elements["summary_lamellae_value"], default_value="Yes" if dpg.get_value(self.menu1.all_elements["set_lamella"]) else "No")
         wg_state = dpg.get_value(self.menu2.all_elements["set_is_wg"]) or "-"
         im_state = dpg.get_value(self.menu3.all_elements["set_is_im"]) or "-"
@@ -561,7 +573,7 @@ class SettingsGUI:
         if automation_level >= 1:
             if not dpg.get_value(self.menu1.all_elements["session_dir_path"]):
                 return False
-            if not any([dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"]) for i in range(12)]):
+            if not self.getGridList():
                 return False
             if not dpg.get_value(self.menu2.all_elements["set_is_wg"]):
                 return False
@@ -622,15 +634,16 @@ class SettingsGUI:
 
         # Load autoloader data from JSON if available
         self.autoloader = {}
+        self.stage_grid = None                      # Name of grid on stage when there is no autoloader cassette
         autoloader_file = self.session_dir / "autoloader.json"
         if autoloader_file.exists():
             with open(autoloader_file) as f:
                 for slot, grid_name in json.load(f).items():
                     if slot.isdigit():
                         self.autoloader[int(slot)] = grid_name
-                    else:
-                        # Microscope.checkAutoloader names a grid on the stage without cassette "stage"
-                        log(f"WARNING: Grid [{grid_name}] on the stage is not in an autoloader slot and cannot be selected in the settings GUI!")
+                    elif slot == "stage":
+                        # Microscope.checkAutoloader adds a grid on the stage as "stage" when no autoloader cassette was detected
+                        self.stage_grid = grid_name
 
         # Load imaging states from JSON if available
         imaging_states_file = self.session_dir / "imaging_states.json"
@@ -897,10 +910,8 @@ class SettingsGUI:
                                 self.menu1.addButton(tag="session_dir_browse", label="Browse", callback=lambda: dpg.show_item("nav_session_dir"), tooltip="Browse for session directory.", theme="small_btn_theme")
                                 self.menu1.addButton(tag="session_dir_clear", label="Clear", callback=self.clearSessionDir, theme="small_btn_theme")
                                 if self.run_mode:
-                                    # Session directory was chosen in SerialEM, run.py reads the settings from there
+                                    # Session directory from SerialEM (SPACEtomo_run_gui.py switches SerialEM to another directory chosen here)
                                     dpg.set_value(self.menu1.all_elements["session_dir_path"], str(self.session_dir))
-                                    dpg.configure_item(self.menu1.all_elements["session_dir_path"], readonly=True)
-                                    self.menu1.hideElements(["session_dir_browse", "session_dir_clear"])
 
 
 
@@ -929,7 +940,10 @@ class SettingsGUI:
 
                                 self.menu1.newRow(tag="row_grid", horizontal=True, locked=False)
                                 for i in range(12):
-                                    if self.autoloader:
+                                    if self.stage_grid is not None:
+                                        enabled = False
+                                        tooltip = "No autoloader cassette detected."
+                                    elif self.autoloader:
                                         if i + 1 in self.autoloader.keys():
                                             enabled = True
                                             tooltip = f"Grid {i + 1} in autoloader: {self.autoloader[i + 1]}"
@@ -942,6 +956,9 @@ class SettingsGUI:
                                     self.menu1.addCheckbox(tag=f"set_grid_{i + 1}", label=f"{str(i + 1).ljust(2)}", value=False, callback=None, tooltip=tooltip, enabled=enabled)
                                     if i == 5:
                                         self.menu1.newRow(tag="row_grid2", horizontal=True, locked=False)
+                                if self.stage_grid is not None:
+                                    self.menu1.newRow(tag="row_grid_stage", horizontal=True, locked=False)
+                                    self.menu1.addCheckbox(tag="set_grid_stage", label=f"Grid on stage [{self.stage_grid}]", value=True, callback=None, tooltip="No autoloader cassette was detected. Only the grid currently on the stage can be imaged.")
 
                                 self.menu1.newRow(tag="row_header4", horizontal=False, locked=False)
                                 #self.menu1.addText(tag="set_header3", value="\nGrid type\n\n", color=gui.COLORS["heading"])

@@ -68,7 +68,8 @@ def select(menu, tag, text):
 
 
 def fill_required(gui):
-    dpg.set_value(gui.menu1.all_elements["set_grid_1"], True)
+    if dpg.is_item_enabled(gui.menu1.all_elements["set_grid_1"]):
+        dpg.set_value(gui.menu1.all_elements["set_grid_1"], True)
     select(gui.menu2, "set_is_wg", "WG")
     select(gui.menu3, "set_is_im", "IM")
     select(gui.menu3, "set_is_mm0", "MM")
@@ -186,10 +187,31 @@ def test_run_needs_imaging_states_of_level(headless, tmp_path, level, missing):
 
 
 def test_grid_on_stage_without_autoloader(headless, tmp_path):
-    """Microscope.checkAutoloader stores a grid on the stage without cassette under the key 'stage'."""
+    """Without cassette, Microscope.checkAutoloader stores the grid on the stage under the key 'stage' (run.py: grid_list ["stage"])."""
 
-    gui = headless(tmp_path / "ses", SCOPE_STATES, autoloader={"stage": "MyGrid", "3": "G03"})
-    assert gui.autoloader == {3: "G03"}
+    gui = headless(tmp_path / "ses", SCOPE_STATES, autoloader={"stage": "MyGrid"})
+    assert not any(dpg.is_item_enabled(gui.menu1.all_elements[f"set_grid_{i + 1}"]) for i in range(12))
+    assert gui.getGridList() == ["stage"]
+
+    gui.updateSettings({"grid_list": [1, 3]})                   # last used settings from a microscope with cassette
+    assert gui.getGridList() == []
+    gui.updateSettings({"grid_list": ["stage"]})
+    fill_required(gui)
+    assert gui.checkRunReady()
+    assert gui.saveSettings()
+    assert utils.loadSettings(tmp_path / "ses" / "SPACEtomo_settings.ini")["grid_list"] == ["stage"]
+
+
+def test_session_dir_changed_in_run_mode(headless, tmp_path):
+    gui = headless(tmp_path / "ses", SCOPE_STATES, run_mode=True)
+    new_dir = tmp_path / "new_session"
+    new_dir.mkdir()
+    dpg.set_value(gui.menu1.all_elements["session_dir_path"], str(new_dir))
+    fill_required(gui)
+    gui.startRun(None, None, None)
+
+    assert (new_dir / "SPACEtomo_settings.ini").exists()
+    assert (tmp_path / "ses" / setgui.START_RUN_FILE).read_text() == str(new_dir)
 
 
 # Launcher script run from SerialEM (against the mock)
@@ -220,7 +242,7 @@ def launcher(monkeypatch, tmp_path, headless):
     sem.ClearPersistentVars()
 
 
-def settings_gui_process(headless, monkeypatch, action, returncode=0):
+def settings_gui_process(headless, monkeypatch, action, returncode=0, new_session_dir=None):
     """Stand-in for the GUI process: builds the GUI from the session dir, then 'start' (Start Run), 'save' (menu Save as File) or nothing."""
 
     def gui(session_dir):
@@ -229,6 +251,8 @@ def settings_gui_process(headless, monkeypatch, action, returncode=0):
         assert settings_gui.imaging_states == [tuple(state) for state in usem.getImagingStates()]
         assert settings_gui.autoloader
         fill_required(settings_gui)
+        if new_session_dir:
+            dpg.set_value(settings_gui.menu1.all_elements["session_dir_path"], str(new_session_dir))
         if action == "start":
             settings_gui.startRun(None, None, None)
         elif action == "save":
@@ -244,6 +268,21 @@ def test_launcher_runs_with_settings_from_gui(launcher, headless, monkeypatch, t
 
     assert run(settings_gui_process(headless, monkeypatch, "start", returncode)) == [True]
     assert utils.loadSettings(ses_dir / "SPACEtomo_settings.ini")["grid_list"] == [1]
+    assert not (ses_dir / setgui.START_RUN_FILE).exists()
+    assert sem.GetVariable("ses_dir") == str(ses_dir)
+
+
+def test_launcher_switches_serialem_to_session_dir_from_gui(launcher, headless, monkeypatch, tmp_path):
+    run, ses_dir = launcher
+    new_dir = tmp_path / "new_session"
+    new_dir.mkdir()
+    sem.SetPersistentVar("grid_list", "3,4")                    # remaining grids of the previous session (level 5)
+
+    assert run(settings_gui_process(headless, monkeypatch, "start", new_session_dir=new_dir)) == [True]
+    assert sem.GetVariable("ses_dir") == str(new_dir)           # run.py: usem.getSessionDir()
+    assert sem.IsVariableDefined("grid_list") == 0
+    assert sem.ReportDirectory() == str(new_dir)
+    assert (new_dir / "SPACEtomo_settings.ini").exists()
     assert not (ses_dir / setgui.START_RUN_FILE).exists()
 
 

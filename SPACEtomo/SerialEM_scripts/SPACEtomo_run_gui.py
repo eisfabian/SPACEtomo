@@ -61,9 +61,16 @@ if not start_run_file.exists():
     else:
         utils.log(f"ERROR: The settings GUI was closed without starting the run! Aborting run.")
     sem.Exit()
+chosen_dir = Path(start_run_file.read_text().strip())             # Session dir the settings were saved to
 start_run_file.unlink()
 if gui_process.returncode != 0:
     utils.log(f"WARNING: The settings GUI closed with an error (exit code {gui_process.returncode}) after the run was started. Continuing with the saved settings.")
+
+# Switch SerialEM to the session dir chosen in the GUI (run.py gets it from the persistent variable)
+if chosen_dir.resolve() != Path(SES_DIR).resolve():
+    utils.log(f"NOTE: Changing session directory to {chosen_dir}")
+    sem.ClearPersistentVars()           # Grid list and warnings belong to the previous session
+    usem.setSessionDir(chosen_dir)
 
 from SPACEtomo.run import main
 main()
