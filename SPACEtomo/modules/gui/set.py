@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/05/31
 # Revision:     v1.4
-# Last Change:  2026/11/30: deferred GUI actions cleared on close
+# Last Change:  2026/12/16: fixed settings saved outside session dir, inverted lamella classes, crashes loading imaging states, only first MM state saved
+#               2026/11/30: deferred GUI actions cleared on close
 #               2026/11/24: segmentation model info from SPACEmonitor for external processing, no crash without model (#10)
 #               2026/01/31: finished GUI rework
 #               2025/06/01: added external SerialEM connection
@@ -65,17 +66,24 @@ DEFAULT_SETTINGS = {
     "max_tilt": 60,
     "beam_margin": 5,
     "IS_limit": 15,
-    "script_numbers": [1, 2, 3],
+    "script_numbers": [10, 11, 5],
     "session_dir": "",
     "external_map_dir": ""
 }
+
+# Last used settings (loaded as defaults on the next start)
+DEFAULT_SETTINGS_FILE = Path(__file__).parent.parent.parent / "config/default_settings.ini"
+
+MM_STATE_COMBOS = 4             # Number of MM imaging state combo boxes (set_is_mm0 to set_is_mm3)
+
+START_RUN_FILE = "SPACEtomo_start_run.txt"      # Written to session dir by Start Run in run mode (checked by SPACEtomo_run_gui.py)
 
 class SettingsGUI:
 
     def loadLastSettings(self):
         """Loads default settings from default file and updates the GUI elements accordingly."""
 
-        default_settings_file = Path(__file__).parent.parent.parent / "config/default_settings.ini"
+        default_settings_file = DEFAULT_SETTINGS_FILE
         if default_settings_file.exists():
             settings = utils.loadSettings(default_settings_file)
             self.updateSettings(settings)
@@ -218,74 +226,62 @@ class SettingsGUI:
     def updateSettings(self, settings):
         """Loads settings from a dictionary and updates the GUI elements accordingly."""
 
-        # Update session directory
-        if "session_dir" in settings:
-            dpg.set_value(self.menu1.all_elements["session_dir_path"], settings['session_dir'])
+        # Update session directory (in run mode it is the session directory chosen in SerialEM, which run.py reads the settings from)
+        if "session_dir" in settings and not self.run_mode:
+            dpg.set_value(self.menu1.all_elements["session_dir_path"], str(settings['session_dir']))
 
-        # Update automation level
+        # Update automation level (set_value does not trigger the callback, which shows the settings of the level)
         if "automation_level" in settings:
-            dpg.set_value(self.menu1.all_elements["set_level"], settings['automation_level'])
+            dpg.set_value(self.menu1.all_elements["set_level"], int(settings['automation_level']))
+            self.changeLevel(None, int(settings['automation_level']), None)
 
         # Update grid list checkboxes
         if "grid_list" in settings:
             for i in range(12):
                 dpg.set_value(self.menu1.all_elements[f"set_grid_{i + 1}"], i + 1 in settings["grid_list"])
 
-        # Update lamella checkbox and settings
+        # Update lamella checkbox and settings (checked classes are kept, all others are excluded)
         if "lamella" in settings:
             dpg.set_value(self.menu1.all_elements["set_lamella"], settings["lamella"])
-            if settings["lamella"]:
-                self.menu_lamella.show()
-                if "WG_distance_threshold" in settings:
-                    dpg.set_value(self.menu_lamella.all_elements["set_lam_distance"], settings["WG_distance_threshold"])
-                if "exclude_lamella_classes" in settings:
-                    for cls in config.WG_model_categories:
-                        dpg.set_value(self.menu_lamella.all_elements[f"set_exclude_{cls}"], cls in settings["exclude_lamella_classes"])
-            else:
-                self.menu_lamella.hide()
+            self.isLamella(None, settings["lamella"], None)
+        if "WG_distance_threshold" in settings:
+            dpg.set_value(self.menu_lamella.all_elements["set_lam_distance"], settings["WG_distance_threshold"])
+        if "exclude_lamella_classes" in settings:
+            for cls in config.WG_model_categories:
+                dpg.set_value(self.menu_lamella.all_elements[f"set_exclude_{cls}"], cls not in settings["exclude_lamella_classes"])
 
         # Update imaging states
         if self.imaging_states:
-            for imaging_state in self.imaging_states:
-                if "WG_image_state" in settings and settings["WG_image_state"] == imaging_state[0] or settings["WG_image_state"] == imaging_state[1]:
-                    wg_image_state = imaging_state
-                if "IM_image_state" in settings and settings["IM_image_state"] == imaging_state[0] or settings["IM_image_state"] == imaging_state[1]:
-                    im_image_state = imaging_state
-                if "MM_image_state" in settings and isinstance(settings["MM_image_state"], list) and len(settings["MM_image_state"]) > 0:
-                    mm_image_states = []
-                    for state in settings["MM_image_state"]:
-                        if state == imaging_state[0] or state == imaging_state[1]:
-                            mm_image_states.append(imaging_state)
-            dpg.set_value(self.menu2.all_elements["set_is_wg"], f"{int(wg_image_state[0])}: {wg_image_state[1]} (Mag index: {wg_image_state[4]})")
-            dpg.set_value(self.menu3.all_elements["set_is_im"], f"{int(im_image_state[0])}: {im_image_state[1]} (Mag index: {im_image_state[4]})")
-            
-            dpg.set_value(self.menu3.all_elements["set_is_mm0"], f"{int(mm_image_states[0][0])}: {mm_image_states[0][1]} (Mag index: {mm_image_states[0][4]})")
-            dpg.set_value(self.menu3.all_elements["set_is_mm1"], f"{int(mm_image_states[1][0])}: {mm_image_states[1][1]} (Mag index: {mm_image_states[1][4]})" if len(mm_image_states) > 1 else "")
-            dpg.set_value(self.menu3.all_elements["set_is_mm2"], f"{int(mm_image_states[2][0])}: {mm_image_states[2][1]} (Mag index: {mm_image_states[2][4]})" if len(mm_image_states) > 2 else "")
-            dpg.set_value(self.menu3.all_elements["set_is_mm3"], f"{int(mm_image_states[3][0])}: {mm_image_states[3][1]} (Mag index: {mm_image_states[3][4]})" if len(mm_image_states) > 3 else "")
+            for key, element in (("WG_image_state", self.menu2.all_elements["set_is_wg"]), ("IM_image_state", self.menu3.all_elements["set_is_im"])):
+                if key in settings:
+                    state = self.findImagingState(settings[key])
+                    dpg.set_value(element, self.imagingStateLabel(state) if state else "")
+            if "MM_image_state" in settings:
+                mm_states = settings["MM_image_state"] if isinstance(settings["MM_image_state"], list) else [settings["MM_image_state"]]
+                mm_states = [state for state in (self.findImagingState(mm_state) for mm_state in mm_states) if state]
+                if len(mm_states) > MM_STATE_COMBOS:
+                    log(f"WARNING: Only the first {MM_STATE_COMBOS} MM imaging states can be selected!")
+                self.showMMCombos(len(mm_states))
+                for i in range(MM_STATE_COMBOS):
+                    dpg.set_value(self.menu3.all_elements[f"set_is_mm{i}"], self.imagingStateLabel(mm_states[i]) if i < len(mm_states) else "")
         else:
-            # If SerialEM is not available, just set the imaging states to empty strings
+            # Without imaging states from SerialEM, the states are entered as text
             if "WG_image_state" in settings:
-                dpg.set_value(self.menu2.all_elements["set_is_wg"], settings["WG_image_state"])
+                dpg.set_value(self.menu2.all_elements["set_is_wg"], str(settings["WG_image_state"]))
             if "IM_image_state" in settings:
-                dpg.set_value(self.menu3.all_elements["set_is_im"], settings["IM_image_state"])
+                dpg.set_value(self.menu3.all_elements["set_is_im"], str(settings["IM_image_state"]))
             if "MM_image_state" in settings:
                 if isinstance(settings["MM_image_state"], list):
                     dpg.set_value(self.menu3.all_elements["set_is_mm0"], ", ".join([str(state) for state in settings["MM_image_state"]]))
                 else:
-                    dpg.set_value(self.menu3.all_elements["set_is_mm0"], settings["MM_image_state"])
+                    dpg.set_value(self.menu3.all_elements["set_is_mm0"], str(settings["MM_image_state"]))
 
         # Update wait for inspection checkboxes
         if "WG_wait_for_inspection" in settings:
             dpg.set_value(self.menu2.all_elements["set_inspect_grid"], settings["WG_wait_for_inspection"])
         if "manual_selection" in settings:
             dpg.set_value(self.menu3.all_elements["set_select_tgt"], settings["manual_selection"])
-            if settings["manual_selection"]:
-                self.menu_target.hide()
-                dpg.configure_item(self.menu3.all_elements["set_inspect_tgt"], default_value=True, enabled=False)
-            else:
-                self.menu_target.show()
-                dpg.configure_item(self.menu3.all_elements["set_inspect_tgt"], enabled=True)
+            self.manualSelection(None, settings["manual_selection"], None)
         if "MM_wait_for_inspection" in settings:
             dpg.set_value(self.menu3.all_elements["set_inspect_tgt"], settings["MM_wait_for_inspection"])
 
@@ -312,7 +308,7 @@ class SettingsGUI:
         if "IS_limit" in settings:
             dpg.set_value(self.menu_target.all_elements["IS_limit"], int(settings["IS_limit"]))
         # Update script numbers
-        if "script_numbers" not in settings:
+        if "script_numbers" in settings and isinstance(settings["script_numbers"], list):
             for i in range(1, 4):
                 dpg.set_value(self.menu1.all_elements[f"set_script_{i}"], str(settings["script_numbers"][i - 1]) if i - 1 < len(settings["script_numbers"]) else "")
         # Update external directory
@@ -320,18 +316,81 @@ class SettingsGUI:
             dpg.set_value(self.menu1_advanced.all_elements["set_external_dir"], settings["external_map_dir"])
 
 
+    @staticmethod
+    def imagingStateLabel(state):
+        """Combo box label of an imaging state (index, name, low_dose, camera, mag_index, pixel_size) from SerialEM."""
+
+        index, name, low_dose, camera, mag_index, pixel_size = state
+        return f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})"
+
+    def findImagingState(self, state):
+        """Finds an imaging state from SerialEM by number or name as saved in the settings."""
+
+        state = str(state).strip()
+        if not state:
+            return None
+        for imaging_state in self.imaging_states:
+            if state in (str(int(imaging_state[0])), str(imaging_state[1])):
+                return imaging_state
+        log(f"WARNING: Imaging state [{state}] from the settings is not available in SerialEM. Please select it again!")
+        return None
+
+    def getImagingStateValue(self, element):
+        """Returns the imaging state number (from combo box label) or name/number (as entered without SerialEM) of an element."""
+
+        value = dpg.get_value(element).strip()
+        if self.imaging_states and value:
+            return value.split(":")[0]
+        return value
+
+    def getMMStates(self):
+        """Returns list of selected MM imaging states."""
+
+        if self.imaging_states:
+            combos = [self.menu3.all_elements[f"set_is_mm{i}"] for i in range(MM_STATE_COMBOS)]
+            return [self.getImagingStateValue(combo) for c, combo in enumerate(combos) if dpg.get_value(combo) and (c == 0 or dpg.is_item_shown(combo))]
+        return [state.strip() for state in dpg.get_value(self.menu3.all_elements["set_is_mm0"]).split(",") if state.strip()]
+
+    def showMMCombos(self, count):
+        """Shows as many MM imaging state combo boxes as needed for count states (at least one)."""
+
+        self.menu3.showElements([f"set_is_mm{i}" for i in range(1, MM_STATE_COMBOS) if i < count])
+        self.menu3.hideElements([f"set_is_mm{i}" for i in range(1, MM_STATE_COMBOS) if i >= count])
+        if count < MM_STATE_COMBOS:
+            self.menu3.showElements(["set_is_mm_add"])
+        else:
+            self.menu3.hideElements(["set_is_mm_add"])
+
+    def getSettingsDir(self):
+        """Returns directory to save settings file to."""
+
+        # In run mode, run.py reads the settings from the session directory chosen in SerialEM
+        if self.run_mode:
+            return self.session_dir
+        session_dir = dpg.get_value(self.menu1.all_elements["session_dir_path"]).strip()
+        if session_dir:
+            return Path(session_dir)
+        return utils.getCurDir()
+
     def saveSettings(self):
-        """Collects all settings and saves them to a file."""
+        """Collects all settings and saves them to a file. Returns True if successful."""
+
+        settings_dir = self.getSettingsDir()
+        if not settings_dir.is_dir():
+            log(f"ERROR: Session directory [{settings_dir}] does not exist! Settings were not saved.")
+            InfoBoxManager.push(InfoBox("ERROR", f"Session directory [{settings_dir}] does not exist! Settings were not saved."))
+            return False
+
         # Collect settings
         settings = {
             "automation_level": dpg.get_value(self.menu1.all_elements["set_level"]),
             "grid_list": [i + 1 for i in range(12) if dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"])],
             "lamella": dpg.get_value(self.menu1.all_elements["set_lamella"]),
-            "exclude_lamella_classes": [cls for cls in config.WG_model_categories if dpg.get_value(self.menu_lamella.all_elements[f"set_exclude_{cls}"])],
+            "exclude_lamella_classes": [cls for cls in config.WG_model_categories if not dpg.get_value(self.menu_lamella.all_elements[f"set_exclude_{cls}"])],     # Checked classes are kept
             "WG_distance_threshold": dpg.get_value(self.menu_lamella.all_elements["set_lam_distance"]),
-            "WG_image_state": dpg.get_value(self.menu2.all_elements["set_is_wg"]) if "Mag index:" not in dpg.get_value(self.menu2.all_elements["set_is_wg"]) else dpg.get_value(self.menu2.all_elements["set_is_wg"]).split(":")[0],
-            "IM_image_state": dpg.get_value(self.menu3.all_elements["set_is_im"]) if "Mag index:" not in dpg.get_value(self.menu3.all_elements["set_is_im"]) else dpg.get_value(self.menu3.all_elements["set_is_im"]).split(":")[0],
-            "MM_image_state": dpg.get_value(self.menu3.all_elements["set_is_mm0"]).split(",") if "Mag index:" not in dpg.get_value(self.menu3.all_elements["set_is_mm0"]) else [dpg.get_value(self.menu3.all_elements["set_is_mm0"]).split(":")[0]],
+            "WG_image_state": self.getImagingStateValue(self.menu2.all_elements["set_is_wg"]),
+            "IM_image_state": self.getImagingStateValue(self.menu3.all_elements["set_is_im"]),
+            "MM_image_state": self.getMMStates(),
             "WG_wait_for_inspection": dpg.get_value(self.menu2.all_elements["set_inspect_grid"]),
             "manual_selection": dpg.get_value(self.menu3.all_elements["set_select_tgt"]),
             "MM_wait_for_inspection": dpg.get_value(self.menu3.all_elements["set_inspect_tgt"]),
@@ -350,20 +409,22 @@ class SettingsGUI:
             "external_map_dir": dpg.get_value(self.menu1_advanced.all_elements["set_external_dir"])
         }
 
-        cur_dir = utils.getCurDir()
-        utils.saveSettings(cur_dir / "SPACEtomo_settings.ini", settings)
-        log(f"NOTE: Settings saved to {cur_dir / 'SPACEtomo_settings.ini'}")
+        utils.saveSettings(settings_dir / "SPACEtomo_settings.ini", settings)
+        log(f"NOTE: Settings saved to {settings_dir / 'SPACEtomo_settings.ini'}")
 
         # Also save settings internally as defaults for next run
-        config_dir = Path(__file__).parent.parent.parent / "config"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        utils.saveSettings(config_dir / "default_settings.ini", settings)
+        DEFAULT_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        utils.saveSettings(DEFAULT_SETTINGS_FILE, settings)
+        return True
 
     def startRun(self, sender, app_data, user_data):
         """Starts the SPACEtomo run with the current settings."""
 
-        self.saveSettings()
-        dpg.stop_dearpygui()  # Stop the GUI to run the main script
+        if self.saveSettings():
+            if self.run_mode:
+                # Tells SPACEtomo_run_gui.py that the run was started (not only saved), even if the GUI crashes while closing
+                (self.session_dir / START_RUN_FILE).write_text(time.strftime('%d.%m.%Y %H:%M:%S', time.localtime()))
+            dpg.stop_dearpygui()  # Stop the GUI to run the main script
 
     def openClassSelection(self, sender, app_data, user_data):
         """Opens selection window for classes."""
@@ -486,8 +547,7 @@ class SettingsGUI:
         dpg.configure_item(self.menu_run.all_elements["summary_lamellae_value"], default_value="Yes" if dpg.get_value(self.menu1.all_elements["set_lamella"]) else "No")
         wg_state = dpg.get_value(self.menu2.all_elements["set_is_wg"]) or "-"
         im_state = dpg.get_value(self.menu3.all_elements["set_is_im"]) or "-"
-        mm_states = dpg.get_value(self.menu3.all_elements["set_is_mm0"]).split(",") if "Mag index:" not in dpg.get_value(self.menu3.all_elements["set_is_mm0"]) else [dpg.get_value(self.menu3.all_elements[f"set_is_mm{i}"]).split(":")[0] for i in range(0, 4) if dpg.get_value(self.menu3.all_elements[f"set_is_mm{i}"])]
-        #print(mm_states)
+        mm_states = self.getMMStates() or ["-"]
         dpg.configure_item(self.menu_run.all_elements["summary_states_value"], default_value=f"{wg_state} | {im_state} | {', '.join(mm_states)}")
         dpg.configure_item(self.menu_run.all_elements["summary_inspection_value"], default_value=f"{'Yes' if dpg.get_value(self.menu2.all_elements['set_inspect_grid']) else 'No'} | {'Yes' if dpg.get_value(self.menu3.all_elements['set_inspect_tgt']) else 'No'}")
         dpg.configure_item(self.menu_run.all_elements["summary_targeting_value"], default_value=f"{'Manual' if dpg.get_value(self.menu3.all_elements['set_select_tgt']) else 'Auto'}")
@@ -497,19 +557,18 @@ class SettingsGUI:
 
         automation_level = int(dpg.get_value(self.menu1.all_elements["set_level"]))
 
-        # Check required settings based on level
+        # Check required settings based on level (run.py needs the WG state from level 1 and the IM and MM states from level 2)
         if automation_level >= 1:
             if not dpg.get_value(self.menu1.all_elements["session_dir_path"]):
                 return False
             if not any([dpg.get_value(self.menu1.all_elements[f"set_grid_{i + 1}"]) for i in range(12)]):
                 return False
-        if automation_level >= 2:
             if not dpg.get_value(self.menu2.all_elements["set_is_wg"]):
                 return False
-        if automation_level >= 3:
+        if automation_level >= 2:
             if not dpg.get_value(self.menu3.all_elements["set_is_im"]):
                 return False
-            if not dpg.get_value(self.menu3.all_elements["set_is_mm0"]):
+            if not self.getMMStates():
                 return False
         if automation_level >= 4:
             if not dpg.get_value(self.menu3.all_elements["set_select_tgt"]):
@@ -566,7 +625,12 @@ class SettingsGUI:
         autoloader_file = self.session_dir / "autoloader.json"
         if autoloader_file.exists():
             with open(autoloader_file) as f:
-                self.autoloader = {int(k): v for k, v in json.load(f).items()}
+                for slot, grid_name in json.load(f).items():
+                    if slot.isdigit():
+                        self.autoloader[int(slot)] = grid_name
+                    else:
+                        # Microscope.checkAutoloader names a grid on the stage without cassette "stage"
+                        log(f"WARNING: Grid [{grid_name}] on the stage is not in an autoloader slot and cannot be selected in the settings GUI!")
 
         # Load imaging states from JSON if available
         imaging_states_file = self.session_dir / "imaging_states.json"
@@ -584,7 +648,7 @@ class SettingsGUI:
 
         # External map dir from the session's settings or the last used settings
         info_dir = None
-        for settings_file in (self.session_dir / "SPACEtomo_settings.ini", Path(__file__).parent.parent.parent / "config/default_settings.ini"):
+        for settings_file in (self.session_dir / "SPACEtomo_settings.ini", DEFAULT_SETTINGS_FILE):
             if settings_file.exists():
                 info_dir = utils.loadSettings(settings_file).get("external_map_dir") or None
                 if info_dir:
@@ -832,6 +896,11 @@ class SettingsGUI:
                                 self.menu1.addInput(tag="session_dir_path", label="", value="", width=300, callback=None, tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
                                 self.menu1.addButton(tag="session_dir_browse", label="Browse", callback=lambda: dpg.show_item("nav_session_dir"), tooltip="Browse for session directory.", theme="small_btn_theme")
                                 self.menu1.addButton(tag="session_dir_clear", label="Clear", callback=self.clearSessionDir, theme="small_btn_theme")
+                                if self.run_mode:
+                                    # Session directory was chosen in SerialEM, run.py reads the settings from there
+                                    dpg.set_value(self.menu1.all_elements["session_dir_path"], str(self.session_dir))
+                                    dpg.configure_item(self.menu1.all_elements["session_dir_path"], readonly=True)
+                                    self.menu1.hideElements(["session_dir_browse", "session_dir_clear"])
 
 
 
@@ -921,7 +990,8 @@ class SettingsGUI:
                                 if self.imaging_states:
                                     log(f"DEBUG: Imaging states found:\n{self.imaging_states}")
                                     # Imaging states
-                                    self.menu2.addCombo(tag="set_is_wg", label="LM imaging state for WG maps", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose < 0], callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
+                                    self.menu2.addCombo(tag="set_is_wg", label="LM imaging state for WG maps", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] < 0], callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
+                                    dpg.set_value(self.menu2.all_elements["set_is_wg"], "")     # No preselection (combo defaults to first state)
                                 else:
                                     self.menu2.addInput(tag="set_is_wg", label="LM imaging state for WG maps", value="WG", callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
 
@@ -972,12 +1042,14 @@ class SettingsGUI:
                                 if self.imaging_states:
                                     log(f"DEBUG: Imaging states found:\n{self.imaging_states}")
                                     # Imaging states
-                                    self.menu3.addCombo(tag="set_is_im", label="Intermediate Mag [IM] imaging state for realignment", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose < 0], callback=None, tooltip="Imaging state name or index for intermediate mag used for recentering. (Set up in SerialEM before running!)")
-                                    self.menu3.addCombo(tag="set_is_mm0", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)")
-                                    self.menu3.addCombo(tag="set_is_mm1", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
-                                    self.menu3.addCombo(tag="set_is_mm2", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
-                                    self.menu3.addCombo(tag="set_is_mm3", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
+                                    self.menu3.addCombo(tag="set_is_im", label="Intermediate Mag [IM] imaging state for realignment", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] < 0], callback=None, tooltip="Imaging state name or index for intermediate mag used for recentering. (Set up in SerialEM before running!)")
+                                    self.menu3.addCombo(tag="set_is_mm0", label="MM imaging state(s)", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)")
+                                    self.menu3.addCombo(tag="set_is_mm1", label="MM imaging state(s)", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
+                                    self.menu3.addCombo(tag="set_is_mm2", label="MM imaging state(s)", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
+                                    self.menu3.addCombo(tag="set_is_mm3", label="MM imaging state(s)", combo_list=[self.imagingStateLabel(state) for state in self.imaging_states if state[2] >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
                                     self.menu3.addButton(tag="set_is_mm_add", label="+", callback=self.showMMCombo, tooltip="Add another MM imaging state for Low Dose Mode.", theme="small_btn_theme")
+                                    for tag in ["set_is_im"] + [f"set_is_mm{i}" for i in range(MM_STATE_COMBOS)]:
+                                        dpg.set_value(self.menu3.all_elements[tag], "")     # No preselection (combo defaults to first state)
 
                                 else:
                                     self.menu3.addInput(tag="set_is_im", label="Intermediate Mag [IM] imaging state for realignment", value="IM", callback=None, tooltip="Imaging state name or index for intermediate mag used for recentering. (Set up in SerialEM before running!)")

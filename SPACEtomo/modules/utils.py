@@ -3,7 +3,8 @@
 # Purpose:      Functions for utilities needed by other packages and scripts.
 # Author:       Fabian Eisenstein
 # Created:      2024/07/18
-# Last Change:  2026/11/27: atomic point file writing, tolerant point counting
+# Last Change:  2026/12/16: guiProcess returns the finished process when blocking
+#               2026/11/27: atomic point file writing, tolerant point counting
 #               2026/11/24: added modelNotFoundMessage pointing to the Python environment (#10)
 #               2026/11/08: removed dummy_skip and dummy_replace
 #               2026/06/28: keep fast toNumpy path on newer Pillow by passing setimage extents
@@ -662,7 +663,7 @@ def timeoutCall(function, timeout=5, retries=3):
     raise concurrent.futures.TimeoutError(f"Call to {function.__name__} timed out {retries} times!")
 
 def guiProcess(gui_type, file_path="", auto_close=False, blocking=False, extra_args=None):
-    """Starts new process to call GUI."""
+    """Starts new process to call GUI. Returns the finished process (with returncode) when blocking."""
 
     file_path = str(file_path)
 
@@ -676,7 +677,7 @@ def guiProcess(gui_type, file_path="", auto_close=False, blocking=False, extra_a
 
     cmd = [sys.executable, Path(__file__).parent.parent / "GUI.py", *args]
     if blocking:
-        subprocess.run(cmd)
+        return subprocess.run(cmd)
     else:
         DETACHED_PROCESS = 0x00000008 # From here: https://stackoverflow.com/questions/89228/calling-an-external-command-in-python#2251026
         try:

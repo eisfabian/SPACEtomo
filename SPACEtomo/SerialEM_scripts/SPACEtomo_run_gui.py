@@ -49,8 +49,21 @@ with open(imaging_states_file, "w") as f:
     json.dump(imaging_states, f)
 
 # Run GUI as subprocess
+start_run_file = Path(SES_DIR) / "SPACEtomo_start_run.txt"         # Written by "Start Run" in the GUI (after saving the settings to the session dir)
+start_run_file.unlink(missing_ok=True)
 utils.log("Starting SPACEtomo GUI...")
-utils.guiProcess("settings", str(SES_DIR), blocking=True, extra_args=["--run_mode"])
+gui_process = utils.guiProcess("settings", str(SES_DIR), blocking=True, extra_args=["--run_mode"])
+
+# Only start the run when it was started in the GUI with the settings from this GUI session
+if not start_run_file.exists():
+    if gui_process.returncode != 0:
+        utils.log(f"ERROR: The settings GUI closed with an error (exit code {gui_process.returncode})! Aborting run.")
+    else:
+        utils.log(f"ERROR: The settings GUI was closed without starting the run! Aborting run.")
+    sem.Exit()
+start_run_file.unlink()
+if gui_process.returncode != 0:
+    utils.log(f"WARNING: The settings GUI closed with an error (exit code {gui_process.returncode}) after the run was started. Continuing with the saved settings.")
 
 from SPACEtomo.run import main
 main()
