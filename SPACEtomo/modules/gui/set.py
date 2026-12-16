@@ -624,10 +624,8 @@ class SettingsGUI:
         self.configureThemes()
 
         # Initialise globals
-        self.menu = None
         self.menu_lamella = None
         self.menu_target = None
-        self.status = None
         self.imaging_states = None
 
         self.model = self.loadModel()
@@ -700,7 +698,6 @@ class SettingsGUI:
         dpg.setup_dearpygui()
 
 
-
         # Create main window
         with dpg.window(label="GUI", tag="GUI", no_scrollbar=True, no_scroll_with_mouse=True):
 
@@ -710,15 +707,6 @@ class SettingsGUI:
                     dpg.add_menu_item(label="Save as File", callback=self.saveSettings)
                     dpg.add_menu_item(label="Reset to Defaults", callback=lambda: self.updateSettings(DEFAULT_SETTINGS))
             dpg.add_spacer(height=10)
-
-            """
-            # Start run button
-            self.menu_run = Menu(outline=False, indent=dpg.get_viewport_client_width() - 150)
-            self.menu_run.newRow(tag="menu_tab1_options", locked=False)
-            self.menu_run.addImageTextButton(tag="start_run", texture=gui.makeIconFromImg("rocket"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run.")
-            self.menu_run.addImageTextButton(primary=True, tag="start_run_primary", texture=gui.makeIconFromImg("rocket", "#252525"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run.", show=False)
-            self.menu_run.addImageTextButton(disabled=True, tag="start_run_disabled", texture=gui.makeIconFromImg("rocket", "#555555"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run. (There are still missing settings!)", show=False)
-            """
 
 
             # Custom tab bar
@@ -736,149 +724,6 @@ class SettingsGUI:
 
 
             
-            #dpg.show_style_editor()
-            
-            with dpg.tab_bar(label="tabbar", tag="tabbar", show=False):
-
-                with dpg.tab(label="Run settings", tag="tab_run"):
-                    with dpg.table(header_row=False):
-                        dpg.add_table_column(init_width_or_weight=400, width_fixed=True)
-                        dpg.add_table_column()
-
-                        with dpg.table_row():
-                            with dpg.table_cell(tag="tblleft"):
-                                self.menu = Menu()
-                                """
-                                self.menu.newRow(tag="row_header1", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_header1", value="Settings", color=gui.COLORS["heading"])
-
-                                # Load settings file
-                                self.menu.newRow(tag="row_set", horizontal=True, locked=False)
-                                self.menu.addButton(tag="set_session", label="Change session dir", callback=lambda: dpg.show_item("nav_session_dir"), tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
-                                self.menu.addButton(tag="set_load", label="Load settings", callback=lambda: dpg.show_item("nav_settings_file"), tooltip="Load old settings from file.")
-
-                                # Automation level
-                                self.menu.newRow(tag="row_header2", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_header2", value="\nAutomation Level", color=gui.COLORS["heading"])
-                                self.menu.addCombo(tag="set_level", label="", value="Level 4", combo_list=["Level 1", "Level 2", "Level 3", "Level 4", "Level 5"], callback=self.changeLevel, width=80, tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
-
-                                # Grid list
-                                self.menu.addText(tag="set_grid_header", value="Grids", color=gui.COLORS["heading"])
-                                self.menu.newRow(tag="row_grid", horizontal=True, locked=False)
-                                for i in range(12):
-                                    if self.autoloader:
-                                        if i + 1 in self.autoloader.keys():
-                                            enabled = True
-                                            tooltip = f"Grid {i + 1} in autoloader: {self.autoloader[i + 1]}"
-                                        else:
-                                            enabled = False
-                                            tooltip = f"Grid {i + 1} in autoloader not available."
-                                    else:
-                                        enabled = True
-                                        tooltip = f"Grid {i + 1} in autoloader (if available)."
-                                    self.menu.addCheckbox(tag=f"set_grid_{i + 1}", label=f"{str(i + 1).ljust(2)}", value=False, callback=None, tooltip=tooltip, enabled=enabled)
-                                    if i == 5:
-                                        self.menu.newRow(tag="row_grid2", horizontal=True, locked=False)
-                                """
-                                # Is lamella
-                                self.menu.newRow(tag="row_set_lam", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_lamella_header", value="Lamella", color=gui.COLORS["heading"])
-                                self.menu.addCheckbox(tag="set_lamella", label="Grid contains lamellae", value=False, callback=self.isLamella, tooltip="Enables automated lamella detection.")
-                                self.menu.addText(tag="set_spacer1", value="")
-
-
-                                self.menu.newRow(tag="row_set3", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_imaging_header", value="Imaging states", color=gui.COLORS["heading"])
-                                if self.imaging_states:
-                                    log(f"DEBUG: Imaging states found:\n{self.imaging_states}")
-                                    # Imaging states
-                                    self.menu.addCombo(tag="set_is_wg", label="WG imaging state", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose < 0], callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
-                                    self.menu.addCombo(tag="set_is_im", label="IM imaging state", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose < 0], callback=None, tooltip="Imaging state name or index for intermediate mag used for recentering. (Set up in SerialEM before running!)")
-                                    self.menu.addCombo(tag="set_is_mm0", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)")
-                                    self.menu.addCombo(tag="set_is_mm1", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
-                                    self.menu.addCombo(tag="set_is_mm2", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
-                                    self.menu.addCombo(tag="set_is_mm3", label="MM imaging state(s)", combo_list=[f"{int(index)}: {name} (Mag index: {int(mag_index)}, Pixel size: {pixel_size})" for index, name, low_dose, camera, mag_index, pixel_size in self.imaging_states if low_dose >= 0], callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)", show=False)
-                                    self.menu.addButton(tag="set_is_mm_add", label="+", callback=self.showMMCombo, tooltip="Add another MM imaging state for Low Dose Mode.", theme="small_btn_theme")
-
-                                else:
-                                    self.menu.addInput(tag="set_is_wg", label="LM imaging state for WG maps", value="WG", callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
-                                    self.menu.addInput(tag="set_is_im", label="IM imaging state", value="IM", callback=None, tooltip="Imaging state name or index for intermediate mag used for recentering. (Set up in SerialEM before running!)")
-                                    self.menu.addInput(tag="set_is_mm0", label="LD imaging state for MM maps", value="MM", callback=None, tooltip="Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (Set up in SerialEM before running!)")
-                                self.menu.addText(tag="set_spacer2", value="")
-
-                                self.menu.newRow(tag="row_set4", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_inspection_header", value="Inspection", color=gui.COLORS["heading"])
-                                self.menu.addCheckbox(tag="set_inspect_grid", label="Inspect WG map", value=True, callback=None, tooltip="SPACEtomo waits for inspection of ROIs/lamellae before collecting MM maps.")
-                                self.menu.addCheckbox(tag="set_inspect_tgt", label="Inspect targets", value=True, callback=None, enabled=False, tooltip="SPACEtomo waits for inspection of targets by operator before finalizing.")
-                                self.menu.addCheckbox(tag="set_select_tgt", label="Select targets manually", value=True, callback=self.manualSelection, tooltip="SPACEtomo will allow manual target selection. If not selected, targets will be selected automatically based on segmentation of MM maps.")
-                                self.menu.addText(tag="set_spacer3", value="")
-
-                                self.menu.newRow(tag="row_scripts", horizontal=False, locked=True)
-                                self.menu.addText(tag="set_scripts_header", value="Script indices", color=gui.COLORS["heading"])
-                                self.menu.addCombo(tag="set_script_1", label="SPACEtomo_run.py", combo_list=[str(i) for i in range(1, 61)], value="10", callback=None, width=50, tooltip="Script number for running the SPACEtomo run script in SerialEM.")
-                                self.menu.addCombo(tag="set_script_2", label="SPACEtomo_prepareTargets.py", combo_list=[str(i) for i in range(1, 61)], value="11", callback=None, width=50, tooltip="Script number for running the SPACEtomo prepare targets script in SerialEM.")
-                                self.menu.addCombo(tag="set_script_3", label="PACEtomo.py", combo_list=[str(i) for i in range(1, 61)], value="5", callback=None, width=50, tooltip="Script number for running the PACEtomo script in SerialEM.")
-                                self.menu.addText(tag="set_spacer4", value="")
-
-                                self.menu.newRow(tag="row_ext1", horizontal=False, locked=False)
-                                self.menu.addText(tag="set_external_header", value="External processing directory", color=gui.COLORS["heading"])
-                                self.menu.newRow(tag="row_ext2", horizontal=True, locked=False)
-                                self.menu.addInput(tag="set_external_dir", label="", value="", width=150, callback=None, tooltip="Directory where maps are saved and segmentations are expected (run \"SPACEmonitor\" on external machine to manage runs and queue).")
-                                self.menu.addButton(tag="set_external_find", label="Browse", callback=lambda: dpg.show_item("nav_ext_dir"), tooltip="Browse for external processing directory.", theme="small_btn_theme")
-                                self.menu.addButton(tag="set_external_clear", label="Clear", callback=self.clearExtDir, theme="small_btn_theme")
-
-                                self.menu.newRow(tag="row_save", horizontal=False, locked=False)
-                                self.menu.addButton(tag="set_save", label="Save settings", callback=self.saveSettings, tooltip="Save current settings to file.")
-                                self.menu.addButton(tag="set_run", label="Run SPACEtomo", callback=self.startRun, tooltip="Start the SPACEtomo run with the current settings.", theme="large_btn_theme", show=self.run_mode)
-
-
-                                self.status = StatusLine()
-
-                            with dpg.table_cell(tag="tblright"):
-                                pass
-
-                                """self.menu_lamella = Menu()
-                                self.menu_lamella.newRow(tag="row_header", separator=False, locked=False)
-                                self.menu_lamella.addText(tag="set_header", value="Lamella settings", color=gui.COLORS["heading"])
-                                self.menu_lamella.addText(tag="set_header2", value="Keep lamellae of class:")
-                                self.menu_lamella.newRow(tag="row_exclude", horizontal=True, locked=False)
-                                for cls in config.WG_model_categories:
-                                    self.menu_lamella.addCheckbox(tag=f"set_exclude_{cls}", label=f"{cls}", value=False, callback=None, tooltip=f"Include {cls} lamellae for Medium Magnification maps.")
-
-                                self.menu_lamella.newRow(tag="row_distance", horizontal=True, locked=False)
-                                self.menu_lamella.addSlider(tag="set_lam_distance", label="Lamella distance threshold [microns]", value=5, value_range=[0, 50], width=75, tooltip="Minimum distance [microns] between lamellae to not be considered duplicate detection.")
-                                
-                                self.menu_lamella.hide()
-
-
-                                self.menu_target = Menu()
-                                self.menu_target.newRow(tag="settings1", separator=False, locked=False)
-                                self.menu_target.addText(tag="target_heading", value="Target selection settings", color=gui.COLORS["heading"])
-                                self.menu_target.addText(tag="target_list_label", value="Target classes:")
-                                self.menu_target.addInput(tag="target_list", label="", value=",".join(['mitos']), width=-1, tooltip="List of target classes (comma separated). For exhaustive acquisition use \"lamella\".")
-                                dpg.bind_item_handler_registry(self.menu_target.all_elements["target_list"], "class_input_handler")
-
-                                self.menu_target.newRow(tag="settings2", separator=False, locked=False)
-                                self.menu_target.addText(tag="avoid_list_label", value="Avoid classes:")
-                                self.menu_target.addInput(tag="avoid_list", label="", value=",".join(['black', 'white', 'ice', 'crack', 'dynabeads']), width=-1, tooltip="List of classes to avoid (comma separated).")
-                                dpg.bind_item_handler_registry(self.menu_target.all_elements["avoid_list"], "class_input_handler")
-
-                                self.menu_target.newRow(tag="settings3", separator=False, locked=False)
-                                self.menu_target.addText(tag="settings_heading", value="\nTargeting options:")
-                                self.menu_target.addSlider(tag="target_score_threshold", label="Score threshold", value=0.01, value_range=[0, 1], width=75, tooltip="Score threshold [0-1] below targets will be excluded.")
-                                self.menu_target.addSlider(tag="penalty_weight", label="Penalty weight", value=0.3, value_range=[0, 1], width=75, tooltip="Relative weight of avoided classes to target classes.")
-                                self.menu_target.newRow(tag="settings4", separator=False, locked=False)
-                                self.menu_target.addSlider(tag="max_tilt", label="Max. tilt angle", value=60, value_range=[0, 80], width=75, tooltip="Maximum tilt angle [degrees] to consider electron beam exposure.")
-                                self.menu_target.addSlider(tag="beam_margin", label="[%] Beam margin", value=5, value_range=[0, 50], width=75, advanced=True, tooltip="Margin around target area to avoid exposure [% of beam diameter].")
-                                self.menu_target.addSlider(tag="IS_limit", label="Image shift limit", value=15, value_range=[5, 20], width=75, tooltip="Image shift limit [µm] for PACEtomo acquisition. If targets are further apart, target area will be split.")
-                                self.menu_target.newRow(tag="settings5", separator=False, locked=False)
-                                self.menu_target.addCheckbox(tag="sparse_targets", label="Use sparse targets", value=True, tooltip="Target positions will be initialized only on target classes and refined independently (instead of grid based target target setup to minimize exposure overlap).")
-                                self.menu_target.addCheckbox(tag="target_edge", label="Enable edge targeting", value=False, tooltip="Targets will be centered on edge of segmented target instead of maximising coverage.")
-                                self.menu_target.addCheckbox(tag="extra_tracking", label="Add extra tracking target", value=False, tooltip="An extra target will be placed centrally for tracking.")
-
-                                self.menu_target.hide()"""
-                with dpg.tab(label="Hide", tag="tab_hide"):
-                    pass
 
 
             with dpg.group(horizontal=True):
@@ -888,22 +733,15 @@ class SettingsGUI:
                     with dpg.table(header_row=False):
                         dpg.add_table_column(init_width_or_weight=(dpg.get_viewport_client_width() - 300) // 2, width_fixed=True)
                         dpg.add_table_column(init_width_or_weight=(dpg.get_viewport_client_width() - 300) // 2, width_fixed=True)
-                        #dpg.add_table_column()
 
                         with dpg.table_row():
                             with dpg.table_cell(tag="session_tblleft"):
                                 self.menu1 = Menu(outline=False)
 
-                                #self.menu1.newRow(tag="row_header1", horizontal=False, locked=False)
-                                #self.menu1.addText(tag="set_header1", value="Settings", color=gui.COLORS["heading"])
 
-                                #self.menu1.newRow(tag="row_new", horizontal=True, locked=False)
-                                #self.menu1.addImageTextButton(tag="set_new", texture=gui.makeIconFromImg("rocket"), text="New Session", callback=None, tooltip="Start a new session for SPACEtomo.")
-                                #self.menu1.addImageTextButton(tag="set_load", texture=gui.makeIconFromImg("settings"), text="Load Settings", callback=None, tooltip="Load old settings from file.")
                                 
                                 self.menu1.newRow(tag="row_header2", horizontal=False, locked=False)                            
                                 self.menu1.addImageText(tag="set_header2", texture=gui.makeIconFromImg("folder"), text="Session directory", color=gui.COLORS["heading"], tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
-                                #self.menu1.addText(tag="set_header2", value="\nSession directory", color=gui.COLORS["heading"], tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
 
                                 self.menu1.newRow(tag="row_session", horizontal=True, locked=False)
                                 self.menu1.addInput(tag="session_dir_path", label="", value="", width=300, callback=None, tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
@@ -914,28 +752,15 @@ class SettingsGUI:
                                     dpg.set_value(self.menu1.all_elements["session_dir_path"], str(self.session_dir))
 
 
-
                                 # Load settings file
-                                #self.menu1.newRow(tag="row_set", horizontal=True, locked=False)
-                                #self.menu1.addImageTextButton(tag="set_session2", texture=gui.makeIconFromImg("check-circle", "#009900"), text="Session Directory", disabled=True, show=False, tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
-                                #self.menu1.addText(tag="session_dir", value="No session directory selected.", color=gui.COLORS["subtle"])
-                                #self.menu1.addButton(tag="session_dir_path", label="No session directory selected.", callback=lambda: dpg.show_item("nav_session_dir"), theme="invisible_btn_theme", height=40)
-                                #self.menu1.addImageTextButton(tag="set_session", texture=gui.makeIconFromImg("folder"), text="Browse", callback=lambda: dpg.show_item("nav_session_dir"), )
-                                #self.menu1.addButton(tag="session_dir_clear", label="Clear", callback=self.clearSessionDir, show=False, height=40)
 
-
-                                #self.menu1.addButton(tag="set_session", label="Change session dir", callback=lambda: dpg.show_item("nav_session_dir"), tooltip="In the session directory the settings will be saved and a new folder for each grid will be created.")
-                                #self.menu1.addButton(tag="set_load", label="Load settings", callback=lambda: dpg.show_item("nav_settings_file"), tooltip="Load old settings from file.")
 
                                 # Automation level
                                 self.menu1.newRow(tag="row_header2", horizontal=False, locked=False)
                                 self.menu1.addImageText(tag="set_header2", texture=gui.makeIconFromImg("settings"), text="Automation Level", color=gui.COLORS["heading"], tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
-                                #self.menu1.addText(tag="set_header2", value="\nAutomation Level\n\n", color=gui.COLORS["heading"])
-                                #self.menu1.addCombo(tag="set_level", label="", value="Level 4", combo_list=["Level 1", "Level 2", "Level 3", "Level 4", "Level 5"], callback=self.changeLevel, width=80, tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
                                 self.menu1.addSlider(tag="set_level", label="Automation level", value=4, value_range=[1, 5], width=200, callback=self.changeLevel, tooltip="Automation level for the SPACEtomo run.\nLevel 1: Collect WG map (and find lamellae)\nLevel 2: Collect MM maps for each ROI\nLevel 3: Segment lamellae maps (if no manual selection)\nLevel 4: Setup targets manually or based on segmentation\nLevel 5: Start PACEtomo batch acquisition.")
 
                                 # Grid list
-                                #self.menu1.addText(tag="set_grid_header", value="\nGrids\n\n", color=gui.COLORS["heading"])
                                 self.menu1.addImageText(tag="set_header3", texture=gui.makeIconFromImg("layers"), text="Grids", color=gui.COLORS["heading"], tooltip="Select which grids to image.")
 
                                 self.menu1.newRow(tag="row_grid", horizontal=True, locked=False)
@@ -961,13 +786,11 @@ class SettingsGUI:
                                     self.menu1.addCheckbox(tag="set_grid_stage", label=f"Grid on stage [{self.stage_grid}]", value=True, callback=None, tooltip="No autoloader cassette was detected. Only the grid currently on the stage can be imaged.")
 
                                 self.menu1.newRow(tag="row_header4", horizontal=False, locked=False)
-                                #self.menu1.addText(tag="set_header3", value="\nGrid type\n\n", color=gui.COLORS["heading"])
                                 self.menu1.addImageText(tag="set_header4", texture=gui.makeIconFromImg("grid"), text="Grid type", color=gui.COLORS["heading"], tooltip="Select if the grids contain FIB-milled lamellae or not.")
                                 self.menu1.addCheckbox(tag="set_lamella", label="Grid contains FIB-milled lamellae", value=True, callback=self.isLamella, tooltip="Enables automated lamella detection.")
 
 
                                 self.menu1.newRow(tag="row_scripts", horizontal=False, locked=True)
-                                #self.menu1.addText(tag="set_scripts_header", value="Script indices", color=gui.COLORS["heading"])
                                 self.menu1.addImageText(tag="set_scripts_header", texture=gui.makeIconFromImg("file-code"), text="Script indices for full automation", color=gui.COLORS["heading"], tooltip="For full automation the PACEtomo script is needed as well as the SPACEtomo scripts for additional setup of targets as new maps become available.")
                                 self.menu1.addCombo(tag="set_script_1", label="SPACEtomo_run.py", combo_list=[str(i) for i in range(1, 61)], value="10", callback=None, width=50, tooltip="Script number for running the SPACEtomo run script in SerialEM.")
                                 self.menu1.addCombo(tag="set_script_2", label="SPACEtomo_prepareTargets.py", combo_list=[str(i) for i in range(1, 61)], value="11", callback=None, width=50, tooltip="Script number for running the SPACEtomo prepare targets script in SerialEM.")
@@ -979,7 +802,6 @@ class SettingsGUI:
                                     self.menu1_advanced = Menu(outline=False)
                                     self.menu1_advanced.newRow(tag="row_header_adv", horizontal=False, locked=False)
                                     self.menu1_advanced.addImageText(tag="set_external_header", texture=gui.makeIconFromImg("server"), text="External processing directory", color=gui.COLORS["heading"])
-                                    #self.menu1_advanced.addText(tag="set_external_header", value="External processing directory", color=gui.COLORS["heading"])
                                     self.menu1_advanced.newRow(tag="row_ext2", horizontal=True, locked=False)
                                     self.menu1_advanced.addInput(tag="set_external_dir", label="", value="", width=300, callback=None, tooltip="Directory where maps are saved and segmentations are expected (run \"SPACEmonitor\" on external machine to manage runs and queue).")
                                     self.menu1_advanced.addButton(tag="set_external_find", label="Browse", callback=lambda: dpg.show_item("nav_ext_dir"), tooltip="Browse for external processing directory.", theme="small_btn_theme")
@@ -1003,7 +825,6 @@ class SettingsGUI:
 
                                 self.menu2.newRow(tag="row_header1", horizontal=False, locked=False)
                                 self.menu2.addImageText(tag="set_header1", texture=gui.makeIconFromImg("aperture"), text="Imaging conditions", color=gui.COLORS["heading"])
-                                #self.menu2.addText(tag="set_header1", value="Imaging conditions\n\n", color=gui.COLORS["heading"])
                                 if self.imaging_states:
                                     log(f"DEBUG: Imaging states found:\n{self.imaging_states}")
                                     # Imaging states
@@ -1013,7 +834,6 @@ class SettingsGUI:
                                     self.menu2.addInput(tag="set_is_wg", label="LM imaging state for WG maps", value="WG", callback=None, tooltip="Imaging state name or index for whole grid montage maps. (Set up in SerialEM before running!)")
 
                                 self.menu2.addImageText(tag="set_inspection_header", texture=gui.makeIconFromImg("user-check"), text="Inspection", color=gui.COLORS["heading"])
-                                #self.menu2.addText(tag="set_inspection_header", value="\nInspection\n\n", color=gui.COLORS["heading"])
                                 self.menu2.addCheckbox(tag="set_inspect_grid", label="Inspect WG map to manually add/edit ROIs", value=True, callback=None, tooltip="SPACEtomo waits for inspection of ROIs/lamellae before collecting MM maps.")
                             
                             with dpg.table_cell(tag="tab2_tblright"):
@@ -1021,7 +841,6 @@ class SettingsGUI:
                                 self.menu_lamella = Menu(outline=False)
                                 self.menu_lamella.newRow(tag="row_header", separator=False, locked=False)
                                 self.menu_lamella.addImageText(tag="set_header", texture=gui.makeIconFromImg("lamella"), text="Lamella settings", color=gui.COLORS["heading"])
-                                #self.menu_lamella.addText(tag="set_header", value="Lamella settings\n\n", color=gui.COLORS["heading"])
                                 self.menu_lamella.addText(tag="set_header2", value="Keep lamellae of class:")
                                 self.menu_lamella.newRow(tag="row_exclude", horizontal=True, locked=False)
                                 for cls in config.WG_model_categories:
@@ -1055,7 +874,6 @@ class SettingsGUI:
 
                                 self.menu3.newRow(tag="row_set3", horizontal=False, locked=False)
                                 self.menu3.addImageText(tag="set_header1", texture=gui.makeIconFromImg("aperture"), text="Imaging conditions", color=gui.COLORS["heading"])
-                                #self.menu3.addText(tag="set_imaging_header", value="Imaging states\n\n", color=gui.COLORS["heading"])
                                 if self.imaging_states:
                                     log(f"DEBUG: Imaging states found:\n{self.imaging_states}")
                                     # Imaging states
@@ -1074,7 +892,6 @@ class SettingsGUI:
 
                                 self.menu3.newRow(tag="row_set4", horizontal=False, locked=False)
                                 self.menu3.addImageText(tag="set_inspection_header", texture=gui.makeIconFromImg("user-check"), text="Inspection", color=gui.COLORS["heading"])
-                                #self.menu3.addText(tag="set_inspection_header", value="\nInspection\n\n", color=gui.COLORS["heading"])
                                 self.menu3.addCheckbox(tag="set_inspect_tgt", label="Inspect MM maps", value=True, callback=None, enabled=False, tooltip="SPACEtomo waits for inspection of targets by operator before finalizing.")
                                 self.menu3.addCheckbox(tag="set_select_tgt", label="Select targets manually", value=True, callback=self.manualSelection, tooltip="SPACEtomo will allow manual target selection. If not selected, targets will be selected automatically based on segmentation of MM maps.")
                                 self.menu3.addText(tag="set_spacer3", value="")
@@ -1166,34 +983,9 @@ class SettingsGUI:
                     self.menu_run.addImageTextButton(disabled=True, tag="start_run_disabled", texture=gui.makeIconFromImg("rocket", "#555555"), text="Start Run", callback=None, tooltip="Start the SPACEtomo run. (There are still missing settings!)", show=True)
 
 
-                """
-                with dpg.tab(label="Models", tag="tab_model"):
-                    with dpg.table(header_row=False):
-                        dpg.add_table_column(init_width_or_weight=400, width_fixed=True)
-                        dpg.add_table_column()
-                        with dpg.table_row():
-                            with dpg.table_cell(tag="tblleft_model"):
-                                self.menu_model = Menu()
-                                self.menu_model.newRow(tag="row_header", separator=False, locked=False)
-                                self.menu_model.addText(tag="set_header", value="Model settings", color=gui.COLORS["heading"])
-
-
-                with dpg.tab(label="Config", tag="tab_config"):
-                    with dpg.table(header_row=False):
-                        dpg.add_table_column(init_width_or_weight=400, width_fixed=True)
-                        dpg.add_table_column()
-                        with dpg.table_row():
-                            with dpg.table_cell(tag="tblleft_config"):
-                                self.menu_config = Menu()
-                                self.menu_config.newRow(tag="row_header", separator=False, locked=False)
-                                self.menu_config.addText(tag="set_header", value="Configuration", color=gui.COLORS["heading"])
-                """
-
-
             # Show logo
             dpg.add_image("logo", pos=(dpg.get_viewport_client_width() - 10 - self.logo_dims[1], dpg.get_viewport_client_height() - 40 - self.logo_dims[0]), tag="logo_img")
             dpg.add_text(default_value="v" + __version__, pos=(dpg.get_viewport_client_width() - 10  - self.logo_dims[1] / 2 - (30), dpg.get_viewport_client_height() + 5 - self.logo_dims[0] / 2), tag="version_text")
-
 
 
         # Make window for class list selection
