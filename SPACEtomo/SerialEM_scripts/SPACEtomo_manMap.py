@@ -18,6 +18,8 @@
 ############ SETTINGS ############ 
 
 MM_image_state          = [3]                  # Imaging state name or index for Low Dose Mode, this can be several imaging states to specify Record, View, ... (set up before!)
+                                                # [] uses the current Low Dose presets instead of an imaging state
+                                                # In a SerialEM dummy instance (no microscope), the parameters saved by a run on the microscope (mic_params.json in the same session folder) are used
 rescale_map             = False                 # Rescale map to MM_model pixel size (can be skipped when using manual_selection)
 
 # Targeting settings

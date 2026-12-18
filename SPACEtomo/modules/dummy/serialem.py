@@ -121,6 +121,7 @@ class _State:
             "ImageShiftLimit": 15.0,
             "TiltAxisOffset": 0.0,
             "UseIlluminatedAreaForC2": 1,
+            "DummyInstance": 0.0,
         }
 
         # Try/Catch stack

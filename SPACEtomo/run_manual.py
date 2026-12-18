@@ -5,7 +5,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2025/01/09
 # Revision:     v1.3
-# Last Change:  2026/11/24: missing model error names the Python environment, external processing without local MM model (#10)
+# Last Change:  2026/12/18: imaging parameters from mic_params.json in a SerialEM dummy instance, empty MM_image_state uses current Low Dose presets (#11)
+#               2026/11/24: missing model error names the Python environment, external processing without local MM model (#10)
 #               2026/11/19: no targets file when target setup failed
 #               2026/11/08: DUMMY mode runs the real classes with the simulated microscope
 #               2026/11/06: fixed external monitoring never being called while waiting for files
@@ -71,6 +72,37 @@ SES_DIR = Path(sem.ReportDirectory())
 
 ###
 
+def getImagingParams(microscope: Microscope, MM_image_state, ses_dir):
+    """Gets the MM imaging parameters from the microscope, or from the mic_params.json saved in ses_dir if SerialEM is a dummy instance.
+
+    An empty MM_image_state uses the current Low Dose presets instead of an imaging state. Returns None if the parameters are unavailable.
+    """
+
+    if usem.isDummyInstance():
+        # A dummy instance cannot load Low Dose imaging states: use the parameters saved by manMap on the microscope
+        imaging_params = ImagingParams(None, None, MM_image_state, file_dir=ses_dir)
+        if imaging_params.rec_pix_size is None or imaging_params.MM_image_state != MM_image_state:     # No or mismatching mic_params.json (readFromFile doesn't compare an empty state)
+            log(f"ERROR: SerialEM is running as dummy instance and cannot provide the Low Dose parameters! Please run manMap once on the microscope with the same MM_image_state ({MM_image_state}) and session folder to save them in {ImagingParams.file_name}.")
+            return None
+        log(f"WARNING: SerialEM is running as dummy instance! Using imaging parameters saved in {ses_dir / ImagingParams.file_name} (MM imaging state: {imaging_params.MM_image_state}).")
+        return imaging_params
+
+    imaging_params = ImagingParams(None, None, MM_image_state, file_dir=ses_dir)
+    imaging_params.MM_image_state = MM_image_state      # Saved params of other imaging states are replaced below
+    imaging_params.IS_limit = microscope.is_limit
+
+    if MM_image_state:
+        # Check if imaging states are valid
+        usem.checkImagingStates(MM_image_state, low_dose_expected=[True] * len(MM_image_state))
+    else:
+        log("WARNING: No MM imaging state given! Using the current Low Dose presets (View, Search, Record, Focus) instead.")
+
+    # Get imaging parameters
+    log("Getting imaging parameters...")
+    imaging_params.getMMParams(microscope)
+
+    return imaging_params
+
 def main():
     # Read settings file
     settings = utils.loadSettings(SES_DIR / "SPACEtomo_settings.ini")
@@ -90,11 +122,6 @@ def main():
 
     # Initialize microscope control
     microscope = Microscope()
-    imaging_params = ImagingParams(None, None, settings["MM_image_state"], file_dir=SES_DIR)
-    imaging_params.IS_limit = microscope.is_limit
-
-    # Check if imaging states are valid
-    usem.checkImagingStates(settings["MM_image_state"], low_dose_expected=[True] * len(settings["MM_image_state"]))
 
     # Load nav
     nav = Navigator(is_open=True)
@@ -128,16 +155,10 @@ def main():
     WG_model = WGModel(MAP_DIR, EXTERNAL_RUN)
     MM_model = space_ext.MMModel(info_dir=MAP_DIR if EXTERNAL_RUN else None)
 
-    # Get imaging parameters and save
-    log("Getting imaging parameters...")
-    microscope.changeImagingState(imaging_params.MM_image_state, low_dose_expected=True)
-    microscope.changeC2Aperture(config.c2_apertures[2])
-    microscope.changeLowDoseArea("V")
-    imaging_params.getViewParams(microscope)
-    imaging_params.getSearchParams(microscope)
-    microscope.changeLowDoseArea("R")
-    imaging_params.getRecParams(microscope)
-    imaging_params.getFocusParams(microscope)
+    # Get imaging parameters (from mic_params.json in a SerialEM dummy instance)
+    imaging_params = getImagingParams(microscope, settings["MM_image_state"], SES_DIR)
+    if imaging_params is None:
+        return
 
     MM_model.setDimensions(imaging_params)
 

@@ -119,6 +119,17 @@ def getImagingStates():
 
     return imaging_states
 
+def isDummyInstance():
+    """Returns True if SerialEM runs as dummy instance (DummyInstance property, no microscope)."""
+
+    try:
+        sem.StartTry(1)
+        return bool(sem.ReportProperty("DummyInstance"))
+    except sem.SEMerror:
+        return False
+    finally:
+        sem.EndTry()
+
 def getLowDoseParams(area: str):
     """Gets low dose area parameters from SerialEM."""
 

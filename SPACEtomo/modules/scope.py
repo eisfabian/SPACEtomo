@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/13
 # Revision:     v1.4
-# Last Change:  2026/11/24: polygon montage fitted with configured overlap, explain failed setup, image shift in blocks (#10)
+# Last Change:  2026/12/18: MM parameters from the current Low Dose presets if no MM imaging state is given (#11)
+#               2026/11/24: polygon montage fitted with configured overlap, explain failed setup, image shift in blocks (#10)
 #               2026/11/14: fixed name of unnamed JEOL cartridges (float ID)
 #               2026/11/08: parameter queries also run in DUMMY mode (simulated microscope)
 #               2026/11/07: fixed Low Dose area being stored as number after changing imaging state
@@ -458,14 +459,21 @@ class Microscope:
         sem.SetBeamBlank(1)
 
     def changeImagingState(self, target_state, low_dose_expected=None):
-        """Changes SerialEM imaging state."""
-
-        if self.low_dose or self.low_dose_area is not None:               # Exit Low Dose and wait to avoid occasional DM crash when switching from LD to LM
-            self.exitLowDose()
+        """Changes SerialEM imaging state. An empty list keeps the current conditions (Low Dose presets) and only turns Low Dose on or off as expected."""
 
         # Deal with list of imaging states for different low dose areas
         if not isinstance(target_state, list):
             target_state = [target_state]
+
+        if not target_state:
+            low_dose = bool(sem.ReportLowDose()[0])
+            if low_dose_expected and not low_dose:
+                log("DEBUG: No imaging state given. Turning on Low Dose with its current presets...")
+                sem.SetLowDoseMode(1)
+            elif low_dose_expected is False and low_dose:
+                self.exitLowDose()
+        elif self.low_dose or self.low_dose_area is not None:               # Exit Low Dose and wait to avoid occasional DM crash when switching from LD to LM
+            self.exitLowDose()
 
         for state in target_state:
             err = sem.GoToImagingState(str(state))
@@ -949,6 +957,24 @@ class ImagingParams:
             f"Manual target setup assumes a View or Search montage — geometry and virtual maps may be inaccurate.")
         return None
 
+    def restoreMMState(self, microscope: Microscope, area):
+        """Goes to the MM imaging state (or turns on Low Dose with its current presets if no MM imaging state was given) and to the Low Dose area."""
+
+        microscope.changeImagingState(self.MM_image_state, low_dose_expected=True)
+        if self.MM_image_state:     # Without imaging state, the operator set up the conditions
+            microscope.changeC2Aperture(config.c2_apertures[2])
+        microscope.changeLowDoseArea(area)
+
+    def getMMParams(self, microscope: Microscope):
+        """Gets View, Search, Record and Focus parameters of the MM imaging state (or of the current Low Dose presets)."""
+
+        self.restoreMMState(microscope, "V")
+        self.getViewParams(microscope)
+        self.getSearchParams(microscope)
+        microscope.changeLowDoseArea("R")
+        self.getRecParams(microscope)
+        self.getFocusParams(microscope)
+
     @serialem_check
     def getViewParams(self, microscope: Microscope, final_attempt=False):
 
@@ -989,9 +1015,7 @@ class ImagingParams:
         else:
             if not final_attempt:
                 log(f"WARNING: Cannot get View parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Trying to switch to medium mag imaging state...")
-                microscope.changeImagingState(self.MM_image_state, low_dose_expected=True)
-                microscope.changeC2Aperture(config.c2_apertures[2])
-                microscope.changeLowDoseArea("V")
+                self.restoreMMState(microscope, "V")
                 self.getViewParams(microscope, final_attempt=True)
             else:
                 log(f"ERROR: Cannot get View parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Check your imaging state settings!")
@@ -1020,9 +1044,7 @@ class ImagingParams:
         else:
             if not final_attempt:
                 log(f"WARNING: Cannot get Record parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Trying to switch to medium mag imaging state...")
-                microscope.changeImagingState(self.MM_image_state, low_dose_expected=True)
-                microscope.changeC2Aperture(config.c2_apertures[2])
-                microscope.changeLowDoseArea("R")
+                self.restoreMMState(microscope, "R")
                 self.getRecParams(microscope, final_attempt=True)
             else:
                 log(f"ERROR: Cannot get Record parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Check your imaging state settings!")
@@ -1058,9 +1080,7 @@ class ImagingParams:
             else:
                 if not final_attempt:
                     log(f"WARNING: Cannot get Focus parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Trying to switch to medium mag imaging state...")
-                    microscope.changeImagingState(self.MM_image_state, low_dose_expected=True)
-                    microscope.changeC2Aperture(config.c2_apertures[2])
-                    microscope.changeLowDoseArea("F")
+                    self.restoreMMState(microscope, "F")
                     self.getFocusParams(microscope, final_attempt=True)
                     return
 
@@ -1103,9 +1123,7 @@ class ImagingParams:
             else:
                 if not final_attempt:
                     log(f"WARNING: Cannot get Search parameters in current Low Dose state {microscope.low_dose}, {microscope.low_dose_area}. Trying to switch to medium mag imaging state...")
-                    microscope.changeImagingState(self.MM_image_state, low_dose_expected=True)
-                    microscope.changeC2Aperture(config.c2_apertures[2])
-                    microscope.changeLowDoseArea("S")
+                    self.restoreMMState(microscope, "S")
                     self.getSearchParams(microscope, final_attempt=True)
                     return
 
