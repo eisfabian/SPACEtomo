@@ -64,3 +64,114 @@ def test_checkAutoloader_jeol_cartridge_without_name(monkeypatch):
 
     assert microscope.autoloader == {1: "Grid101", 2: "MyGrid"}
     assert microscope.loaded_grid == 1
+
+
+# --- Grid on the stage (ReportLoadedSlot: SerialEM 4.3, Thermo/FEI with UTAPI loader service) ---
+
+def _no_question(text):
+    raise AssertionError(f"Unexpected YesNoBox: {text}")
+
+
+def test_checkAutoloader_thermo_grid_on_stage(monkeypatch, sem_version):
+    """The slot of the grid on the stage reports empty; SerialEM 4.3 reports the slot instead of asking the user."""
+
+    sem._sim.loaded_slot = 3
+    questions = []
+    monkeypatch.setattr(sem, "YesNoBox", lambda text: questions.append(text) or 1)
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+
+    assert microscope.loaded_grid == 3
+    assert microscope.autoloader[3] == "G03" and len(microscope.autoloader) == 12
+    assert len(questions) == (1 if sem_version == "4.2" else 0)
+
+
+def test_checkAutoloader_thermo_without_utapi_asks(monkeypatch, sem_version):
+    """Without the UTAPI loader service ReportLoadedSlot fails and the user is asked as before."""
+
+    sem._sim.loaded_slot = 3
+    sem._state.utapi_loader = False
+    questions = []
+    monkeypatch.setattr(sem, "YesNoBox", lambda text: questions.append(text) or 1)
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+
+    assert microscope.loaded_grid == 3
+    assert len(questions) == 1
+
+
+def test_checkAutoloader_thermo_named_empty_slot_not_on_stage(monkeypatch, sem_version):
+    """A named empty slot whose grid is not on the stage is not offered for loading when SerialEM reports the loaded slot."""
+
+    if sem_version == "4.2":
+        pytest.skip("ReportLoadedSlot needs SerialEM 4.3")
+    real = sem.ReportSlotStatus
+    monkeypatch.setattr(sem, "ReportSlotStatus", lambda slot: (0.0, "Gone") if slot == 5 else real(slot))
+    monkeypatch.setattr(sem, "YesNoBox", _no_question)
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+
+    assert microscope.loaded_grid is None
+    assert 5 not in microscope.autoloader and len(microscope.autoloader) == 11
+
+
+def test_checkAutoloader_thermo_unnamed_grid_on_stage(monkeypatch, sem_version):
+    """The grid on the stage gets a default name if its slot has no name."""
+
+    if sem_version == "4.2":
+        pytest.skip("ReportLoadedSlot needs SerialEM 4.3")
+    sem._sim.loaded_slot = 2
+    real = sem.ReportSlotStatus
+    monkeypatch.setattr(sem, "ReportSlotStatus", lambda slot: (0.0, "!NONAME!") if slot == 2 else real(slot))
+    monkeypatch.setattr(sem, "YesNoBox", _no_question)
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+
+    assert microscope.loaded_grid == 2 and microscope.autoloader[2] == "G02"
+
+
+def test_loadGrid_checks_loaded_slot(monkeypatch, sem_version):
+    """loadGrid fails if SerialEM reports another slot on the stage after loading (only detectable with ReportLoadedSlot)."""
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+    assert microscope.loadGrid(4) is True
+    assert microscope.loaded_grid == 4
+
+    monkeypatch.setattr(sem, "LoadCartridge", lambda slot: None)   # Load did not happen
+    loaded = microscope.loadGrid(6)
+
+    if sem_version == "4.2":
+        assert loaded is True and microscope.loaded_grid == 6
+    else:
+        assert loaded is False and microscope.loaded_grid == 4
+
+
+def test_reportLoadedSlot_not_used_for_jeol(monkeypatch):
+    """JEOL reports a 0-based inventory index; the inventory already lists the cartridge on the stage."""
+
+    monkeypatch.setattr(sem, "ReportLoadedSlot", lambda: _no_question("ReportLoadedSlot"), raising=False)
+    microscope = Microscope()
+    microscope.autoloader_type = "jeol"
+
+    assert microscope.reportLoadedSlot() is None
+
+
+def test_checkAutoloader_thermo_reported_slot_with_unknown_status(monkeypatch, sem_version):
+    """The slot SerialEM reports on the stage counts as loaded even if its status is unknown (-1)."""
+
+    if sem_version == "4.2":
+        pytest.skip("ReportLoadedSlot needs SerialEM 4.3")
+    sem._sim.loaded_slot = 7
+    real = sem.ReportSlotStatus
+    monkeypatch.setattr(sem, "ReportSlotStatus", lambda slot: -1.0 if slot == 7 else real(slot))
+    monkeypatch.setattr(sem, "YesNoBox", _no_question)
+
+    microscope = Microscope()
+    microscope.checkAutoloader()
+
+    assert microscope.loaded_grid == 7 and microscope.autoloader[7] == "G07"

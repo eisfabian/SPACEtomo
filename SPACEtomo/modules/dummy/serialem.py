@@ -95,6 +95,9 @@ class _State:
         self.c_aperture = 50
         self.o_aperture = 100
 
+        # Autoloader (Thermo/FEI style; the loaded slot is sim.loaded_slot)
+        self.utapi_loader = True    # SerialEM connected to the UTAPI loader service (needed by ReportLoadedSlot)
+
         # Low Dose
         self.ld_defocus_offsets = {"V": 0.0, "F": 0.0, "T": 0.0, "R": 0.0, "S": 0.0}
 
@@ -925,10 +928,16 @@ def ReportNumMontagePieces():
 # ---------------------------------------------------------------------------
 
 def ReportSlotStatus(slot):
-    """Returns slot status. Simulates Thermo/FEI style: 1=occupied, 0=empty."""
+    """Returns slot status. Simulates Thermo/FEI style: 1=occupied, 0=empty (name stays in the Autoloader panel while the grid is on the stage)."""
     if 1 <= slot <= 12:
-        return (1, f"G{slot:02d}")
+        return (0 if slot == _sim.loaded_slot else 1, f"G{slot:02d}")
     return (-1,)
+
+def ReportLoadedSlot():
+    """Thermo/FEI: slot of the grid on the stage and 0; slot 0 if no grid from the autoloader is on the stage."""
+    if not _state.utapi_loader:
+        raise SEMerror("UTAPI loader service must be connected to for line: ReportLoadedSlot")
+    return (_sim.loaded_slot or 0, 0)
 
 def LoadCartridge(slot):
     """Loads a new grid: a new synthetic specimen is created on the next image."""
@@ -938,7 +947,7 @@ def LoadCartridge(slot):
         _sim.maps = []
 
 def UnloadCartridge():
-    pass
+    _sim.loaded_slot = None
 
 def LongOperation(operation_type, *operations_and_intervals):
     pass

@@ -6,7 +6,7 @@
 # Author:       Fabian Eisenstein
 # Created:      2024/08/13
 # Revision:     v1.4
-# Last Change:  2026/12/18: MM parameters from the current Low Dose presets if no MM imaging state is given (#11)
+# Last Change:  2026/12/18: MM parameters from the current Low Dose presets if no MM imaging state is given (#11); grid on stage from ReportLoadedSlot (SerialEM 4.3) instead of asking, loadGrid checks loaded slot
 #               2026/11/24: polygon montage fitted with configured overlap, explain failed setup, image shift in blocks (#10)
 #               2026/11/14: fixed name of unnamed JEOL cartridges (float ID)
 #               2026/11/08: parameter queries also run in DUMMY mode (simulated microscope)
@@ -627,15 +627,29 @@ class Microscope:
                 index += 1
         else:
             # Thermo/FEI autoloader: use slot number approach
+            loaded_slot = self.reportLoadedSlot()   # None: unknown, ask user for named empty slots
+            if loaded_slot is None:
+                log(f"DEBUG: SerialEM cannot report the slot of the grid on the stage (needs SerialEM 4.3 and the UTAPI loader service).")
+            else:
+                log(f"DEBUG: Slot of grid on the stage: {loaded_slot}")
             for slot in range(1, 13):
                 slot_status = sem.ReportSlotStatus(slot)
-                
+
                 if not isinstance(slot_status, (list, tuple)):
                     slot_status = [slot_status]
-                
+
                 log(f"DEBUG: Slot {slot} status: {slot_status}")
                 # Thermo/FEI: slot_status[0] is -1 (error), 0 (empty), or 1 (occupied)
-                if slot_status[0] > 0:  # Occupied
+                if loaded_slot and slot == loaded_slot:     # Reported on the stage by SerialEM (slot itself usually reports empty)
+                    if len(slot_status) > 1 and isinstance(slot_status[-1], str) and slot_status[-1] != "!NONAME!" and slot_status[-1] != "\\":
+                        self.autoloader[slot] = slot_status[-1]
+                    else:
+                        log(f"WARNING: Please enter names for occupied slots in the Autoloader panel!")
+                        log(f"NOTE: Naming grid in slot {slot} to G{str(slot).zfill(2)} internally.")
+                        self.autoloader[slot] = "G" + str(slot).zfill(2)
+                    self.loaded_grid = slot
+                    log(f"DEBUG: Grid [{self.autoloader[slot]}] from slot {slot} is currently on the stage.")
+                elif slot_status[0] > 0:  # Occupied
                     if len(slot_status) > 1 and isinstance(slot_status[-1], str) and slot_status[-1] != "!NONAME!" and slot_status[-1] != "\\":
                         self.autoloader[slot] = slot_status[-1]
                     else:
@@ -645,6 +659,10 @@ class Microscope:
                 elif slot_status[0] == 0:  # Empty but has name info available
                     if len(slot_status) > 1 and isinstance(slot_status[-1], str) and slot_status[-1] != "!NONAME!" and slot_status[-1] != "\\":
                         log(f"DEBUG: Slot label: {slot_status[-1]}, Type: {type(slot_status[-1])}, Len: {len(slot_status[-1])}")
+                        if loaded_slot is not None:
+                            # SerialEM reported the loaded slot: this grid is not on the stage
+                            log(f"WARNING: Slot {slot} [{slot_status[-1]}] is empty and its grid is not on the stage. Please only enter names for occupied slots in the Autoloader panel!")
+                            continue
                         self.autoloader[slot] = slot_status[-1]
                         if not self.loaded_grid:
                             on_stage = sem.YesNoBox("\n".join(["GRID LOADED?", "", f"Is the grid from slot {slot} [{self.autoloader[slot]}] currently on the stage?"]))
@@ -667,8 +685,30 @@ class Microscope:
                     log(f"ERROR: No grid in the microscope!")
                     sys.exit()
 
+    def reportLoadedSlot(self):
+        """Returns the autoloader slot of the grid on the stage (0: none) or None if SerialEM cannot report it."""
+
+        # JEOL: the cassette inventory already lists the cartridge on the stage (ReportLoadedSlot reports a 0-based inventory index there)
+        if self.autoloader_type == 'jeol':
+            return None
+
+        # Thermo/FEI: needs SerialEM 4.3 and a connection to the UTAPI loader service
+        try:
+            sem.StartTry(1)
+            loaded_slot = sem.ReportLoadedSlot()
+        except (sem.SEMerror, AttributeError):  # AttributeError: command missing from Python module before SerialEM 4.3
+            return None
+        finally:
+            sem.EndTry()
+
+        if isinstance(loaded_slot, (list, tuple)):  # Reports slot and 0
+            loaded_slot = loaded_slot[0]
+        if loaded_slot is None or loaded_slot < 0:
+            return None
+        return int(loaded_slot)
+
     def loadGrid(self, grid_slot):
-        """Loads grid from autoloader slot."""
+        """Loads grid from autoloader slot. Returns False if SerialEM reports another slot on the stage afterwards."""
 
         if not len(self.autoloader):
             self.checkAutoloader()
@@ -677,9 +717,17 @@ class Microscope:
         if grid_slot != self.loaded_grid:
             log(f"Loading grid [{self.autoloader[grid_slot]}] from slot {grid_slot}...")
             sem.LoadCartridge(grid_slot)
+
+            # Check that the grid arrived on the stage (if SerialEM can tell)
+            loaded_slot = self.reportLoadedSlot()
+            if loaded_slot is not None and loaded_slot != grid_slot:
+                log(f"ERROR: Grid [{self.autoloader[grid_slot]}] from slot {grid_slot} was not loaded! SerialEM reports {'slot ' + str(loaded_slot) if loaded_slot else 'no autoloader grid'} on the stage.")
+                self.loaded_grid = loaded_slot if loaded_slot else None
+                return False
             self.loaded_grid = grid_slot
         else:
             log(f"Grid [{self.autoloader[grid_slot]}] is already loaded.")
+        return True
 
     def unloadGrid(self):
         """Unloads the current grid from the stage."""

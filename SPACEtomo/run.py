@@ -6,7 +6,8 @@
 # Author:       Fabian Eisenstein
 # Created:      2023/05/31
 # Revision:     v1.4
-# Last Change:  2026/12/15: added run state record per grid (SPACEtomo_run_state.json)
+# Last Change:  2026/12/18: skip grid if SerialEM reports that it was not loaded
+#               2026/12/15: added run state record per grid (SPACEtomo_run_state.json)
 #               2026/11/24: missing model error names the Python environment, external processing without local MM model (#10)
 #               2026/11/19: no targets file when target setup failed
 #               2026/11/14: fixed realignment of reloaded grid without IM maps
@@ -198,7 +199,14 @@ def runSPACEtomo():
                 already_loaded = True
             else:
                 already_loaded = False
-                microscope.loadGrid(grid_slot)
+                if not microscope.loadGrid(grid_slot):
+                    run_state.stop(RuntimeError(f"Grid from slot {grid_slot} was not loaded."))
+                    if settings["automation_level"] >= 5:
+                        # Don't start the acquisition with this grid's navigator items on another grid
+                        log(f"ERROR: Grid [{grid_name}] could not be loaded! Please check the autoloader. Rerunning SPACEtomo continues with the remaining grids.")
+                        sys.exit()
+                    log(f"ERROR: Skipping grid [{grid_name}]!")
+                    continue
             if config.aperture_control:
                 microscope.changeObjAperture(0)
             microscope.openValves()
